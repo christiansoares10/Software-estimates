@@ -23,6 +23,10 @@ The repository started empty, so I chose a single Python stack. All document pro
 
 ## Setup and run
 
+**macOS (simplest):** install Homebrew, then double-click `scripts/mac_instalar.command` once. After that, double-click `scripts/mac_abrir.command` each time you want to use the app; it opens http://localhost:8000 in the browser.
+
+**Linux / advanced:**
+
 ```bash
 scripts/setup.sh      # pip install, create Postgres role/DBs (estimating, estimating_test), migrate, seed, generate sample files
 scripts/dev.sh        # API on http://localhost:8000 plus one background worker
