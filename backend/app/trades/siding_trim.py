@@ -29,6 +29,16 @@ NOT_RELEVANT = ["roofing", "membrane roof", "plumbing", "electrical", "concrete"
 
 VERBS = {"furnish": ["furnish", "provide", "supply"], "install": ["install", "erect", "apply"]}
 
+# Generic starter library for a newly licensed company. Deliberately NOT any
+# customer's rates; every company is expected to replace these with its own.
+STARTER_CREWS = [("INST", "Installer (per person) - EDIT ME", 2, "40.00", "0.30")]
+STARTER_RATES = [
+    ("SID-VINYL", "vinyl lap siding", "SF", "9", "person_hour", "INST", "0.10", "0", ["vinyl"]),
+    ("SID-FC", "fiber cement lap siding", "SF", "6", "person_hour", "INST", "0.10", "0", ["fiber cement"]),
+    ("TRIM-PVC", "cellular PVC exterior trim", "LF", "7", "person_hour", "INST", "0.05", "0", ["pvc", "trim"]),
+]
+STARTER_EQUIPMENT = [("LIFT", "Boom lift - EDIT ME", "WK", "0.00", ["lift", "boom", "aerial"])]
+
 DEFAULT_SCOPE_SECTIONS = ["siding", "trim", "sealant", "wrb", "flashing", "access", "cleanup"]
 
 

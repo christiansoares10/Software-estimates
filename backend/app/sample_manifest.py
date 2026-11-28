@@ -10,4 +10,7 @@ MANIFEST = [
     {"filename": "07_A-402_Rev1_Addendum1_Attachment.pdf", "stage": "3. Late attachment", "description": "Revised A-402 that Addendum 1 said was attached"},
     {"filename": "08_Addendum_02.pdf", "stage": "4. Addendum 2", "description": "New bid date, replaced bid form with lift breakout, lift requirement"},
     {"filename": "09_GC_Bid_Form_Rev1_Addendum_02.xlsx", "stage": "4. Addendum 2", "description": "Revised GC bid form issued with Addendum 2"},
+    {"filename": "10_Alt_GC_Bid_Form_Word.docx", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a Word table with check boxes"},
+    {"filename": "11_Alt_GC_Bid_Form_Fillable.pdf", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a fillable PDF"},
+    {"filename": "12_Alt_GC_Bid_Form_Flat.pdf", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a flat PDF (response schedule)"},
 ]

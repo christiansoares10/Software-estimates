@@ -56,6 +56,12 @@ def current_user(authorization: str = Header(default=""), db: Session = Depends(
     return u
 
 
+def admin(user: User = Depends(current_user)) -> User:
+    if user.role != "admin":
+        raise HTTPException(403, "Company administrator only")
+    return user
+
+
 def editor(user: User = Depends(current_user)) -> User:
     if user.role not in ("estimator", "admin"):
         raise HTTPException(403, "Read-only user")
@@ -86,7 +92,7 @@ def project_of(db, pid, user) -> Project:
 @app.post("/api/login")
 def login(body: dict = Body(...), db: Session = Depends(get_db)):
     u = db.execute(select(User).where(User.email == body.get("email", "").lower())).scalar_one_or_none()
-    if not u or not verify_password(body.get("password", ""), u.password_hash):
+    if not u or not u.active or not verify_password(body.get("password", ""), u.password_hash):
         raise HTTPException(401, "Invalid email or password")
     return {"token": create_session(db, u), "user": ser(u, ("password_hash",))}
 
@@ -612,9 +618,21 @@ def form_preview(pid: str, user: User = Depends(current_user), db: Session = Dep
         raise HTTPException(404, "No current bid form")
     d = db.get(Document, form.document_id)
     writes, skipped = pkg_svc._gc_form_writes(db, form, False)
+    if form.format == "docx":
+        from .exports.builders import fill_gc_docx
+        from .ingest.readers import read_docx
+        filled = read_docx(fill_gc_docx(storage.get(d.storage_key), writes, draft=True))
+        return {"format": "docx", "filename": d.filename, "writes": writes, "skipped": skipped, "tables": filled["tables"],
+                "written": [w["cell"] for w in writes]}
+    if form.format == "pdf_fillable":
+        from .exports.builders import fill_gc_pdf
+        from .ingest.readers import read_pdf_fields
+        fields = read_pdf_fields(fill_gc_pdf(storage.get(d.storage_key), writes, draft=True))
+        return {"format": "pdf_fillable", "filename": d.filename, "writes": writes, "skipped": skipped, "fields": fields}
     if form.format != "xlsx":
         return {"format": form.format, "writes": writes, "skipped": skipped,
-                "message": "Non-XLSX form: a numbered response schedule will be generated; the GC's original form still requires completion."}
+                "message": "Flat or unsupported form: a numbered response schedule keyed to the GC's rows will be generated. "
+                           "The GC's original form still requires completion."}
     filled = fill_gc_xlsx(storage.get(d.storage_key), writes, draft=True)
     return {"format": "xlsx", "filename": d.filename, "writes": writes, "skipped": skipped,
             **_grid(filled, None, {w["cell"] for w in writes})}
@@ -771,6 +789,63 @@ def patch_crew(cid: str, body: dict = Body(...), user: User = Depends(editor), d
     if "size" in body:
         c.size = int(body["size"])
     return ser(c)
+
+
+# --------------------------------------------------------------------------- users (company admin)
+ROLES = ("admin", "estimator", "viewer")
+
+
+@app.get("/api/users")
+def list_users(user: User = Depends(admin), db: Session = Depends(get_db)):
+    return [ser(u, ("password_hash",)) for u in db.execute(select(User).where(User.company_id == user.company_id).order_by(User.email)).scalars()]
+
+
+@app.post("/api/users")
+def create_user(body: dict = Body(...), user: User = Depends(admin), db: Session = Depends(get_db)):
+    from .services.tenancy import hash_password
+    email = (body.get("email") or "").strip().lower()
+    if "@" not in email:
+        raise HTTPException(422, "Valid email required")
+    if body.get("role") not in ROLES:
+        raise HTTPException(422, f"role must be one of {ROLES}")
+    if len(body.get("password") or "") < 10:
+        raise HTTPException(422, "Password must be at least 10 characters")
+    if db.execute(select(User).where(User.email == email)).scalar_one_or_none():
+        raise HTTPException(409, "A user with this email already exists")
+    u = User(company_id=user.company_id, email=email, name=body.get("name") or email, role=body["role"],
+             password_hash=hash_password(body["password"]))
+    db.add(u)
+    db.flush()
+    audit(db, user.company_id, "user", u.id, "created", user_id=user.id, after={"email": email, "role": u.role})
+    return ser(u, ("password_hash",))
+
+
+@app.patch("/api/users/{uid}")
+def update_user(uid: str, body: dict = Body(...), user: User = Depends(admin), db: Session = Depends(get_db)):
+    from .models import AuthSession
+    from .services.tenancy import hash_password
+    u = get_owned(db, User, uid, user)
+    before = {"role": u.role, "active": u.active}
+    if "role" in body:
+        if body["role"] not in ROLES:
+            raise HTTPException(422, f"role must be one of {ROLES}")
+        u.role = body["role"]
+    if "active" in body:
+        u.active = bool(body["active"])
+    if "name" in body:
+        u.name = body["name"]
+    if body.get("password"):
+        if len(body["password"]) < 10:
+            raise HTTPException(422, "Password must be at least 10 characters")
+        u.password_hash = hash_password(body["password"])
+    admins = db.execute(select(User).where(User.company_id == user.company_id, User.role == "admin", User.active.is_(True))).scalars().all()
+    if not admins:
+        raise HTTPException(409, "A company must keep at least one active administrator.")
+    if not u.active or body.get("password"):
+        for s in db.execute(select(AuthSession).where(AuthSession.user_id == u.id)).scalars():
+            db.delete(s)  # sign the user out everywhere
+    audit(db, user.company_id, "user", u.id, "updated", user_id=user.id, before=before, after={"role": u.role, "active": u.active})
+    return ser(u, ("password_hash",))
 
 
 @app.exception_handler(HTTPException)

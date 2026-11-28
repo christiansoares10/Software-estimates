@@ -225,3 +225,40 @@ def feet_per_point_from_scale(scale_text: str | None) -> float | None:
     if m:
         return int(m.group(1)) / 72.0
     return None
+
+
+# --------------------------------------------------------------------------- fillable PDF forms
+def read_pdf_fields(data: bytes) -> list[dict]:
+    """AcroForm widgets with page, bbox (top-left origin, points), type and options."""
+    from pypdf import PdfReader
+    from pypdf.generic import NameObject
+
+    reader = PdfReader(io.BytesIO(data))
+    if "/AcroForm" not in reader.trailer["/Root"]:
+        return []
+    out = []
+    for pi, page in enumerate(reader.pages):
+        h = float(page.mediabox.height)
+        for a in page.get("/Annots") or []:
+            w = a.get_object()
+            if w.get("/Subtype") != "/Widget":
+                continue
+            field = w if "/T" in w else w.get("/Parent", w).get_object()
+            name = field.get("/T")
+            if not name:
+                continue
+            ft = field.get("/FT") or w.get("/FT")
+            x0, y0, x1, y1 = (float(v) for v in w["/Rect"])
+            opts = []
+            if ft == "/Ch":
+                for o in field.get("/Opt") or []:
+                    o = o.get_object() if hasattr(o, "get_object") else o
+                    opts.append(str(o[1] if isinstance(o, list) else o))
+            elif ft == "/Btn":
+                ap = (w.get("/AP") or {}).get("/N") or {}
+                opts = [str(k)[1:] for k in ap.keys() if k != NameObject("/Off")]
+            out.append({"name": str(name), "type": {"/Tx": "text", "/Ch": "choice", "/Btn": "button"}.get(ft, "text"),
+                        "options": [o for o in opts if o.strip()], "page": pi,
+                        "bbox": [round(x0, 2), round(h - y1, 2), round(x1, 2), round(h - y0, 2)],
+                        "value": str(field.get("/V") or "")})
+    return out

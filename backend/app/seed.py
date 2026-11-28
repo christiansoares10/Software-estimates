@@ -9,7 +9,8 @@ from .services.tenancy import hash_password
 
 PINTO = {
     "name": "Pinto Construction Group", "slug": "pinto",
-    "users": [("estimator@pinto.example", "Pinto Estimator", "estimator", "pinto-demo"),
+    "users": [("admin@pinto.example", "Pinto Admin", "admin", "pinto-admin"),
+              ("estimator@pinto.example", "Pinto Estimator", "estimator", "pinto-demo"),
               ("viewer@pinto.example", "Pinto Viewer", "viewer", "pinto-demo")],
     "overhead": D("0.10"), "margin": D("0.15"),
     "crews": [("SID", "Siding installer (per person)", 3, D("50.00"), D("0.25"))],

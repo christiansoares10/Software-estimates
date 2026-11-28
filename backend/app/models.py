@@ -57,6 +57,7 @@ class User(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(30), default="estimator")  # admin | estimator | viewer
     password_hash: Mapped[str] = mapped_column(String(300))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     company: Mapped[Company] = relationship()
 
 

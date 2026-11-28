@@ -35,7 +35,8 @@ def user_for_token(db: Session, token: str) -> User | None:
     s = db.get(AuthSession, token)
     if not s or s.expires_at < datetime.now(timezone.utc):
         return None
-    return db.get(User, s.user_id)
+    u = db.get(User, s.user_id)
+    return u if u is not None and u.active else None
 
 
 def get_owned(db: Session, model, id_: str, user_or_company) -> object:

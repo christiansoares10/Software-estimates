@@ -154,8 +154,10 @@ def build(db, user, project: Project, final: bool, signoff_statement: str = "") 
         writes, skipped = _gc_form_writes(db, form, final)
         if form.format == "xlsx":
             save("gc_form", "client", f"GC_Form_{fdoc.filename}", B.fill_gc_xlsx(storage.get(fdoc.storage_key), writes, draft))
-        elif form.format == "docx" and writes:
+        elif form.format == "docx":
             save("gc_form", "client", f"GC_Form_{fdoc.filename}", B.fill_gc_docx(storage.get(fdoc.storage_key), writes, draft))
+        elif form.format == "pdf_fillable":
+            save("gc_form", "client", f"GC_Form_{fdoc.filename}", B.fill_gc_pdf(storage.get(fdoc.storage_key), writes, draft))
         else:
             rows = [{"row_key": r.row_key, "source": _ref_label(db, r.source_ref_id), "original_text": r.original_text,
                      "answer": r.proposed_answer if r.answer_status == "approved" else None,

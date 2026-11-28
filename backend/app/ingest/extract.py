@@ -34,6 +34,8 @@ def classify_document(filename: str, text: str, file_kind: str) -> tuple[str, st
         return "drawings", "high", None
     if m and "ADDENDUM" in fn:
         return "addendum", "medium", int(m.group(1))
+    if re.search(r"\bBID FORM\b|\bSCOPE SHEET\b|\bPROPOSAL FORM\b", t[:250]) or "BID_FORM" in fn or "BID FORM" in fn:
+        return "bid_form", "high" if re.search(r"\bBID FORM\b", t[:250]) else "medium", None
     if "INVITATION TO BID" in t[:2000]:
         return "invitation_to_bid", "high", None
     if "INSTRUCTIONS TO BIDDERS" in t[:2000] or "BID INSTRUCTIONS" in t[:2000]:

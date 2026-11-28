@@ -35,16 +35,15 @@ QUALIFIED_CHOICES = re.compile(r"qualif|see note|exception|partial|with clar", r
 def import_form(db, project: Project, doc: Document, units: list[dict]):
     trade = get_trade(project.trade_code)
     form = db.execute(select(ScopeForm).where(ScopeForm.document_id == doc.id)).scalar_one_or_none()
-    source = "form" if doc.file_kind == "xlsx" else "narrative"
+    parsed, fmt, source = _parse_any(doc, units)
     if form is None:
         others = db.execute(select(ScopeForm).where(ScopeForm.project_id == project.id, ScopeForm.source == source)).scalars().all()
         current_exists = any(f.is_current for f in others)
         form = ScopeForm(company_id=project.company_id, project_id=project.id, document_id=doc.id, source=source,
-                         format=doc.file_kind, version_no=len(others) + 1, is_current=not current_exists,
+                         format=fmt, version_no=len(others) + 1, is_current=not current_exists,
                          status="current" if not current_exists else "pending_replacement")
         db.add(form)
         db.flush()
-    parsed = _parse_xlsx_rows(doc, units) if doc.file_kind == "xlsx" else _parse_docx_rows(units)
     for i, r in enumerate(parsed):
         row = db.execute(select(ScopeRow).where(ScopeRow.form_id == form.id, ScopeRow.row_key == r["row_key"])).scalar_one_or_none()
         if row is None:
@@ -67,9 +66,139 @@ def import_form(db, project: Project, doc: Document, units: list[dict]):
                     else [{"key": f"provide:{c}", "verb": "provide", "object": c, "category": c} for c in row.categories]
                 prev = {o["key"]: o for o in row.obligations or []}
                 row.obligations = [o | {k: prev[o["key"]][k] for k in ("disposition", "disposition_reason") if o["key"] in prev and k in prev[o["key"]]} for o in obs]
-    form.response_mapping_confirmed = all(r.response_cell_confirmed for r in _rows(db, form.id) if r.response_cell) if doc.file_kind == "xlsx" else True
+    form.response_mapping_confirmed = all(r.response_cell_confirmed for r in _rows(db, form.id) if r.response_cell or r.amount_cell)
     db.flush()
     return form
+
+
+def _parse_any(doc, units):
+    """Returns (rows, format, source). The GC's own form is filled in its
+    original format where supported; otherwise a response schedule is made."""
+    from .. import storage
+    from ..ingest import readers
+    if doc.file_kind == "xlsx":
+        return _parse_xlsx_rows(doc, units), "xlsx", "form"
+    if doc.file_kind == "docx":
+        rows = _parse_docx_table_rows(storage.get(doc.storage_key), units)
+        return (rows, "docx", "form") if rows else (_parse_docx_rows(units), "docx", "narrative")
+    if doc.doc_type != "bid_form":
+        return _parse_docx_rows(units), "pdf_flat", "narrative"
+    fields = readers.read_pdf_fields(storage.get(doc.storage_key))
+    if fields:
+        return _parse_pdf_field_rows(fields, units), "pdf_fillable", "form"
+    return _parse_flat_rows(units), "pdf_flat", "form"
+
+
+def _kind_and_type(text):
+    kind = _row_kind(text)
+    return kind, ("amount" if kind in ("amount", "alternate", "breakout", "allowance", "unit_price") else "text")
+
+
+def _parse_flat_rows(units):
+    """Numbered rows of a flat PDF form. No writable cells exist, so these
+    rows are answered in a numbered response schedule."""
+    out = []
+    for u in units:
+        m = re.match(r"^\s*(\d+[a-z]?)[.)]?\s+(.{6,})$", u["text"].strip())
+        if m and not re.match(r"^\d+\s*(of|/)\s*\d+", u["text"].strip()):
+            kind, rtype = _kind_and_type(m.group(2))
+            out.append({"row_key": m.group(1), "text": m.group(2).strip(), "unit": u, "row_kind": kind,
+                        "response_type": rtype, "choices": [], "confirmed": False})
+    return out
+
+
+CHECKBOX = re.compile(r"[☐☒☑□■]\s*([A-Za-z/ ]+?)(?=\s*[☐☒☑□■]|$)")
+
+
+def _parse_docx_table_rows(data: bytes, units):
+    import io
+
+    import docx
+
+    d = docx.Document(io.BytesIO(data))
+    by_nk = {u["nk"]: u for u in units}
+    out = []
+    for ti, t in enumerate(d.tables):
+        if not t.rows:
+            continue
+        hdr = [c.text.strip().lower() for c in t.rows[0].cells]
+        cols = {}
+        for ci, v in enumerate(hdr):
+            if re.search(r"^(item|no\.?|#|ref)", v):
+                cols.setdefault("item", ci)
+            elif "description" in v or v == "scope":
+                cols["desc"] = ci
+            elif re.search(r"response|yes/no|included|answer", v):
+                cols["resp"] = ci
+            elif re.search(r"amount|price|\$", v):
+                cols["amt"] = ci
+            elif re.search(r"note|comment|qualif|clarif", v):
+                cols["notes"] = ci
+        if "desc" not in cols or not ({"resp", "amt"} & set(cols)):
+            continue
+        header_choices = [x.strip().title() for x in re.split(r"/", re.sub(r".*\(|\).*", "", hdr[cols["resp"]]))] \
+            if "resp" in cols and "/" in hdr[cols["resp"]] else []
+        for ri, row in enumerate(t.rows[1:], start=1):
+            cells = [c.text.strip() for c in row.cells]
+            desc = cells[cols["desc"]] if cols["desc"] < len(cells) else ""
+            if not desc:
+                continue
+            item = cells[cols["item"]] if "item" in cols else ""
+            key = item or "h:" + re.sub(r"[^a-z0-9]+", "-", desc.lower())[:50]
+            unit = by_nk.get(f"t{ti}:r{ri}") or {"text": " | ".join(cells), "kind": "docx_table_row",
+                                                  "locator": {"table": ti, "row": ri}, "nk": f"t{ti}:r{ri}"}
+            rec = {"row_key": key, "text": desc, "unit": unit, "row_kind": "header" if not item else _row_kind(desc), "response_type": "none"}
+            if rec["row_kind"] != "header":
+                if rec["row_kind"] in ("amount", "alternate", "breakout", "allowance", "unit_price") and "amt" in cols:
+                    rec["response_type"], rec["amount_cell"] = "amount", f"T{ti}R{ri}C{cols['amt']}"
+                    rec["confirmed"] = True  # an explicit Amount column on a numbered row
+                elif "resp" in cols:
+                    boxes = [b.strip() for b in CHECKBOX.findall(cells[cols["resp"]])]
+                    rec["response_cell"] = f"T{ti}R{ri}C{cols['resp']}"
+                    rec["choices"] = boxes or header_choices
+                    rec["response_type"] = "choice" if rec["choices"] else "text"
+                    # printed check boxes are explicit; header-implied choices need estimator confirmation
+                    rec["confirmed"] = bool(boxes)
+                if "notes" in cols:
+                    rec["notes_cell"] = f"T{ti}R{ri}C{cols['notes']}"
+            out.append(rec)
+    return out
+
+
+def _parse_pdf_field_rows(fields, units):
+    """Attach each form field to the printed row whose text sits level with it
+    and to its left. Ambiguous placement stays unconfirmed."""
+    lines = [u for u in units if u["kind"] == "pdf_region"]
+    rows: dict[str, dict] = {}
+    order = []
+    for f in fields:
+        x0, y0, x1, y1 = f["bbox"]
+        cy = (y0 + y1) / 2
+        cands = [u for u in lines if u["locator"]["page"] == f["page"] and u["locator"]["bbox"][2] <= x0 + 2
+                 and u["locator"]["bbox"][1] - 4 <= cy <= u["locator"]["bbox"][3] + 4]
+        cands = [u for u in cands if re.match(r"^\s*\d+[a-z]?[.)]?\s+\S", u["text"])] or cands
+        if not cands:
+            continue
+        u = max(cands, key=lambda u: u["locator"]["bbox"][2])  # nearest printed text to the left
+        m = re.match(r"^\s*(\d+[a-z]?)[.)]?\s+(.+)$", u["text"])
+        key, text = (m.group(1), m.group(2).strip()) if m else ("f:" + f["name"], u["text"].strip())
+        r = rows.get(key)
+        if r is None:
+            kind = _row_kind(text) if m else "question"
+            r = rows[key] = {"row_key": key, "text": text, "unit": u, "row_kind": kind, "response_type": "none",
+                             "choices": [], "confirmed": len(cands) == 1}
+            order.append(key)
+        lname = f["name"].lower()
+        if f["type"] == "text" and re.search(r"amount|amt|price|\$", lname) or (f["type"] == "text" and r["row_kind"] in ("amount", "alternate", "breakout", "allowance", "unit_price") and "amount_cell" not in r):
+            r["amount_cell"], r["response_type"] = f"pdf:{f['name']}", "amount"
+        elif f["type"] == "text" and re.search(r"note|comment|qualif", lname):
+            r["notes_cell"] = f"pdf:{f['name']}"
+        elif f["type"] in ("choice", "button"):
+            r["response_cell"], r["choices"] = f"pdf:{f['name']}", f["options"]
+            r["response_type"] = "choice" if f["options"] else "text"
+        elif "response_cell" not in r:
+            r["response_cell"], r["response_type"] = f"pdf:{f['name']}", "text"
+    return [rows[k] for k in order]
 
 
 def _parse_docx_rows(units):

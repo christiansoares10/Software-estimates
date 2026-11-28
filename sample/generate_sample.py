@@ -376,6 +376,57 @@ def scope_docx(path):
     d.save(path)
 
 
+FORM_ROWS = [("1", "Base Bid - Lump sum for all work of this trade", "amt"),
+             ("2", "Furnish and install siding, trim, sealants, and access equipment", "yn"),
+             ("3", "Include all lifts, staging and hoisting required for the work", "yn"),
+             ("4", "Acknowledge receipt of all addenda", "yn"),
+             ("5", "Alternate No. 1 - Rainscreen furring strips behind siding (ADD)", "amt")]
+
+
+def bid_form_docx(path):
+    """GC bid form as a Word table with printed check boxes."""
+    import docx
+
+    d = docx.Document()
+    d.add_heading("SUBCONTRACTOR BID FORM - SIDING (WORD FORMAT)", 1)
+    d.add_paragraph("Northfield Builders (fictional GC) - Larkspur Commons Building B (FICTIONAL SAMPLE)")
+    t = d.add_table(rows=1, cols=5)
+    t.style = "Table Grid"
+    for c, v in zip(t.rows[0].cells, ["Item", "Description", "Response", "Amount ($)", "Comments"]):
+        c.text = v
+    for key, desc, kind in FORM_ROWS:
+        cells = t.add_row().cells
+        cells[0].text, cells[1].text = key, desc
+        cells[2].text = "☐ Yes   ☐ No" if kind == "yn" else "-"
+    d.add_paragraph("Signature: ____________________")
+    d.save(path)
+
+
+def bid_form_pdf(path, fillable=True):
+    """GC bid form as a PDF; fillable (AcroForm) or flat."""
+    c = canvas.Canvas(str(path), pagesize=letter)
+    lw, lh = letter
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(54, lh - 60, "SUBCONTRACTOR BID FORM - SIDING" + (" (FILLABLE)" if fillable else ""))
+    c.setFont("Helvetica", 9)
+    c.drawString(54, lh - 76, "Northfield Builders (fictional GC) - Larkspur Commons Building B (FICTIONAL SAMPLE)")
+    y = lh - 120
+    for key, desc, kind in FORM_ROWS:
+        c.setFont("Helvetica", 9)
+        c.drawString(54, y, f"{key}. {desc}")
+        if fillable:
+            if kind == "yn":
+                c.acroForm.choice(name=f"item{key}_response", options=[" ", "Yes", "No"], value=" ", fieldFlags="combo", x=400, y=y - 4, width=60, height=14, fontSize=8)
+            else:
+                c.acroForm.textfield(name=f"item{key}_amount", x=400, y=y - 4, width=80, height=14, fontSize=8, borderWidth=1)
+            c.acroForm.textfield(name=f"item{key}_comments", x=486, y=y - 4, width=90, height=14, fontSize=7, borderWidth=1)
+        else:
+            c.drawString(400, y, "Yes / No ____" if kind == "yn" else "$ __________")
+        y -= 28
+    c.drawString(54, y - 20, "Signature: ____________________")
+    c.save()
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     itb(OUT / "01_Invitation_to_Bid_and_Instructions.pdf")
@@ -387,6 +438,9 @@ def main():
     drawings(OUT / "07_A-402_Rev1_Addendum1_Attachment.pdf", a402_only_rev1=True)
     addendum2(OUT / "08_Addendum_02.pdf")
     bid_form(OUT / "09_GC_Bid_Form_Rev1_Addendum_02.xlsx", rev1=True)
+    bid_form_docx(OUT / "10_Alt_GC_Bid_Form_Word.docx")
+    bid_form_pdf(OUT / "11_Alt_GC_Bid_Form_Fillable.pdf", fillable=True)
+    bid_form_pdf(OUT / "12_Alt_GC_Bid_Form_Flat.pdf", fillable=False)
     print(f"Wrote fictional sample package to {OUT}")
 
 

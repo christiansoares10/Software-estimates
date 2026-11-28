@@ -194,13 +194,60 @@ def fill_gc_docx(original: bytes, writes: list[dict], draft: bool) -> bytes:
     for w in writes:
         m = re.match(r"T(\d+)R(\d+)C(\d+)", w["cell"])
         t, r, c = (int(x) for x in m.groups())
-        d.tables[t].rows[r].cells[c].text = str(w["value"])
+        cell = d.tables[t].rows[r].cells[c]
+        value = f"{w['value']:,.0f}" if isinstance(w["value"], float) else str(w["value"])
+        if re.search(r"[☐□]", cell.text) and re.search(rf"[☐□]\s*{re.escape(value)}\b", cell.text):
+            # printed check boxes: tick the chosen one, keep the rest of the layout
+            for p in cell.paragraphs:
+                for run in p.runs:
+                    run.text = re.sub(rf"[☐□](\s*{re.escape(value)}\b)", r"☒\1", run.text)
+            if not re.search(rf"☒\s*{re.escape(value)}", cell.text):  # glyph split across runs
+                cell.paragraphs[0].runs[0].text = re.sub(rf"[☐□](\s*{re.escape(value)}\b)", r"☒\1", cell.text)
+                for run in cell.paragraphs[0].runs[1:]:
+                    run.text = ""
+            continue
+        p = cell.paragraphs[0]
+        if p.runs:  # keep the GC's font and size
+            p.runs[0].text = value
+            for run in p.runs[1:]:
+                run.text = ""
+        else:
+            p.add_run(value)
     if draft:
         hdr = d.sections[0].header.paragraphs[0]
         hdr.text = DRAFT
     buf = io.BytesIO()
     d.save(buf)
     return buf.getvalue()
+
+
+def fill_gc_pdf(original: bytes, writes: list[dict], draft: bool) -> bytes:
+    """Fill AcroForm fields on a copy of the GC's PDF form."""
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, BooleanObject
+
+    writer = PdfWriter(clone_from=PdfReader(io.BytesIO(original)))
+    values = {w["cell"].removeprefix("pdf:"): (f"{w['value']:,.0f}" if isinstance(w["value"], float) else str(w["value"])) for w in writes}
+    for page in writer.pages:
+        names = {str((a.get_object().get("/T") or a.get_object().get("/Parent", {}).get("/T") or "")) for a in page.get("/Annots") or []}
+        vals = {k: v for k, v in values.items() if k in names}
+        if vals:
+            writer.update_page_form_field_values(page, vals, auto_regenerate=False)
+    writer._root_object["/AcroForm"][NameObject("/NeedAppearances")] = BooleanObject(True)
+    if draft:
+        from reportlab.pdfgen import canvas as rl_canvas
+        for page in writer.pages:
+            w, h = float(page.mediabox.width), float(page.mediabox.height)
+            ob = io.BytesIO()
+            cv = rl_canvas.Canvas(ob, pagesize=(w, h))
+            cv.setFont("Helvetica-Bold", 9)
+            cv.setFillColorRGB(0.8, 0, 0)
+            cv.drawString(20, h - 14, DRAFT)
+            cv.save()
+            page.merge_page(PdfReader(io.BytesIO(ob.getvalue())).pages[0])
+    out = io.BytesIO()
+    writer.write(out)
+    return out.getvalue()
 
 
 # --------------------------------------------------------------------------- PDFs

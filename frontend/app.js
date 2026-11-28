@@ -515,7 +515,20 @@ async function formPreview() {
   const p = await act(() => api("GET", `/api/projects/${pid()}/scope/preview`));
   const dr = $("#drawer"); dr.classList.remove("hidden"); dr.innerHTML = "";
   dr.append(h("div", { class: "row" }, h("h2", { class: "grow" }, "Completed GC form preview (draft copy)"), h("button", { class: "secondary", onclick: () => dr.classList.add("hidden") }, "Close")));
-  if (p.format !== "xlsx") return dr.append(h("p", {}, p.message));
+  if (p.format === "docx") {
+    const written = new Set(p.written);
+    return dr.append(h("p", { class: "small" }, `${p.filename} - Word table filled in place (green = written by this app, approved answers only).`),
+      p.skipped.length ? h("div", { class: "excerpt small" }, "Not written: " + p.skipped.join("; ")) : "",
+      ...p.tables.map((t) => h("div", { class: "scroll" }, h("table", { class: "grid" }, t.rows.map((r) => h("tr", {}, r.cells.map((c, ci) => h("td", { class: written.has(`T${t.index}R${r.index}C${ci}`) ? "w" : "" }, c))))))));
+  }
+  if (p.format === "pdf_fillable") {
+    const written = new Set(p.writes.map((w) => w.cell.replace("pdf:", "")));
+    return dr.append(h("p", { class: "small" }, `${p.filename} - fillable PDF; values below are read back from the filled copy.`),
+      p.skipped.length ? h("div", { class: "excerpt small" }, "Not written: " + p.skipped.join("; ")) : "",
+      h("table", { class: "grid" }, h("tr", {}, h("th", {}, "Field"), h("th", {}, "Type"), h("th", {}, "Options"), h("th", {}, "Value")),
+        p.fields.map((f) => h("tr", {}, h("td", {}, f.name), h("td", {}, f.type), h("td", {}, f.options.join(" / ")), h("td", { class: written.has(f.name) ? "w" : "" }, f.value)))));
+  }
+  if (p.format !== "xlsx") return dr.append(h("div", { class: "excerpt" }, p.message));
   dr.append(h("p", { class: "small" }, `${p.filename} - green cells are written by this app (approved answers only); purple are the GC's formulas, untouched. Print area ${p.print_area || "-"}, ${p.orientation || ""}; ${p.validations.length} validations and ${p.merged.length} merged ranges preserved.`),
     p.skipped.length ? h("div", { class: "excerpt small" }, "Not written: " + p.skipped.join("; ")) : "", gridTable(p, new Set()));
 }
@@ -592,6 +605,24 @@ async function renderSettings() {
         h("td", {}, (r.waste_pct * 100).toFixed(1) + "%"), h("td", {}, money(r.material_unit_cost)), h("td", { class: "small" }, (r.material_keywords || []).join(", ")),
         h("td", {}, h("button", { class: "link", onclick: async () => { const v = ask(`Rate (${r.unit} per ${r.basis.replace("_", "-")}):`, r.rate); if (!v) return; await act(() => api("PATCH", `/api/settings/rates/${r.id}`, { rate: v }), "Saved"); renderSettings(); } }, "edit")))))),
     h("div", { class: "panel" }, h("h2", {}, "Equipment"), s.equipment.map((e) => h("div", {}, `${e.code} - ${e.description}: ${money(e.rate)}/${e.unit}`))));
+  if (S.me.user.role === "admin") app.append(await usersPanel());
+}
+
+async function usersPanel() {
+  const users = await api("GET", "/api/users");
+  const f = { email: h("input", { placeholder: "email" }), name: h("input", { placeholder: "name" }),
+    role: h("select", {}, ["estimator", "viewer", "admin"].map((r) => h("option", {}, r))), pw: h("input", { type: "password", placeholder: "initial password (10+ chars)" }) };
+  return h("div", { class: "panel scroll" }, h("h2", {}, "Users (company administrator)"),
+    h("table", {}, h("tr", {}, ["Email", "Name", "Role", "Status", ""].map((x) => h("th", {}, x))),
+      users.map((u) => {
+        const role = h("select", { onchange: async () => { await act(() => api("PATCH", `/api/users/${u.id}`, { role: role.value }), "Role updated"); renderSettings(); } },
+          ["admin", "estimator", "viewer"].map((r) => h("option", { selected: r === u.role }, r)));
+        return h("tr", {}, h("td", {}, u.email), h("td", {}, u.name), h("td", {}, role), h("td", {}, u.active ? badge("active", "ok") : badge("deactivated", "bad")),
+          h("td", {}, h("button", { class: "secondary", onclick: async () => { await act(() => api("PATCH", `/api/users/${u.id}`, { active: !u.active }), u.active ? "Deactivated and signed out" : "Reactivated"); renderSettings(); } }, u.active ? "Deactivate" : "Reactivate"),
+            " ", h("button", { class: "link", onclick: async () => { const pw = ask("New password (10+ characters):"); if (!pw) return; await act(() => api("PATCH", `/api/users/${u.id}`, { password: pw }), "Password reset; user signed out"); } }, "reset password")));
+      })),
+    h("h3", {}, "Add user"), h("div", { class: "row" }, Object.values(f),
+      h("button", { onclick: async () => { await act(() => api("POST", "/api/users", { email: f.email.value, name: f.name.value, role: f.role.value, password: f.pw.value }), "User created"); renderSettings(); } }, "Create")));
 }
 
 render();
