@@ -143,6 +143,8 @@ def _check_attachments(db, project, ins: AddendumInstruction):
 
 
 def _upsert_change(db, project, ins, key, **fields) -> SuggestedChange:
+    fields.setdefault("open_questions", [])
+    fields.setdefault("status", "pending")
     ch = db.execute(select(SuggestedChange).where(SuggestedChange.instruction_id == ins.id, SuggestedChange.change_key == key)).scalar_one_or_none()
     if ch is None:
         ch = SuggestedChange(company_id=project.company_id, project_id=project.id, instruction_id=ins.id, change_key=key, **fields)
@@ -337,6 +339,8 @@ def _section_excerpt(db, sref: SourceRef, near_text: str) -> str:
     best = []
     for p in pages:
         for line in (p.text or "").splitlines():
+            if re.match(r"^\s*ITEM\s", line, re.I) or re.match(r"^\s*\d+-\d+\s*[:.]", line):
+                continue  # addendum item text is the other side of the comparison
             score = len(words & set(re.findall(r"[a-z]{4,}", line.lower())))
             if score >= 2:
                 best.append((score, line.strip()))
