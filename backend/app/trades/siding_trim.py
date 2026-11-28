@@ -1,0 +1,88 @@
+"""Siding and exterior trim."""
+import re
+
+CODE = "siding_trim"
+NAME = "Siding & Exterior Trim"
+
+# Scope categories with the words that indicate them. Order matters for display.
+CATEGORIES = {
+    "siding": ["siding", "lap siding", "panel siding", "cladding", "fiber cement", "vinyl siding", "07 46"],
+    "trim": ["trim", "corner board", "frieze", "fascia", "soffit", "band board", "casing"],
+    "sealant": ["sealant", "caulk", "07 92"],
+    "wrb": ["weather barrier", "weather-resistive", "house wrap", "housewrap", "wrb"],
+    "flashing": ["flashing", "drip cap", "head flashing"],
+    "access": ["lift", "access equipment", "staging", "scaffold", "aerial", "boom", "hoisting", "hoist"],
+    "cleanup": ["cleanup", "clean up", "clean-up", "debris", "disposal", "dumpster"],
+    "protection": ["protect", "protection"],
+    "mockup": ["mockup", "mock-up"],
+    "submittals": ["submittal", "shop drawing", "samples"],
+    "phasing": ["phasing", "phase", "mobilization", "remobiliz"],
+    "materials_by_others": ["owner-furnished", "owner furnished", "gc-furnished", "furnished by owner", "ofci"],
+    "warranty": ["warranty"],
+    "supervision": ["supervision", "foreman", "superintend"],
+    "administrative": ["addend", "acknowledg", "bid bond", "insurance certificate"],
+}
+
+# Words that make a clause relevant to this trade at all.
+RELEVANCE = [w for ws in CATEGORIES.values() for w in ws] + ["exterior"]
+NOT_RELEVANT = ["roofing", "membrane roof", "plumbing", "electrical", "concrete", "masonry", "drywall"]
+
+VERBS = {"furnish": ["furnish", "provide", "supply"], "install": ["install", "erect", "apply"]}
+
+DEFAULT_SCOPE_SECTIONS = ["siding", "trim", "sealant", "wrb", "flashing", "access", "cleanup"]
+
+
+def categorize(text: str) -> list[str]:
+    t = text.lower()
+    return [c for c, words in CATEGORIES.items() if any(w in t for w in words)]
+
+
+def is_relevant(text: str) -> bool:
+    t = text.lower()
+    if any(w in t for w in RELEVANCE):
+        return True
+    return False
+
+
+def split_obligations(text: str) -> list[dict]:
+    """Split a compound requirement into individual verb/object obligations.
+    "Furnish and install siding, trim, sealants, and access equipment" ->
+    furnish siding, install siding, furnish trim, ... ."""
+    t = text.strip()
+    low = t.lower()
+    verbs = [v for v, words in VERBS.items() if any(re.search(rf"\b{w}(?:es|s|ed|ing)?\b", low) for w in words)]
+    # objects: take the clause after the last verb word, split on commas / "and"
+    m = None
+    for w in sum(VERBS.values(), []):
+        for mm in re.finditer(rf"\b{w}(?:es|s|ed|ing)?\b", low):
+            if m is None or mm.end() > m.end():
+                m = mm
+    tail = t[m.end():] if m else t
+    tail = re.split(r"[.;:(]", tail)[0]
+    parts = [p.strip(" ,") for p in re.split(r",|\band\b|\bincluding\b", tail, flags=re.I)]
+    objs = []
+    for p in parts:
+        p = re.sub(r"^(all|the|any|required)\s+", "", p.strip(), flags=re.I).strip()
+        if len(p) >= 3:
+            objs.append(p)
+    if not objs:
+        objs = [t]
+    if not verbs:
+        verbs = ["provide"]
+    out = []
+    for o in objs:
+        cats = categorize(o) or ["other"]
+        for v in verbs:
+            out.append({"key": f"{v}:{o.lower()}", "verb": v, "object": o, "category": cats[0]})
+    return out
+
+
+def assembly_for_material(material_text: str, rates: list) -> str | None:
+    """Pick an assembly whose keywords appear in the material description."""
+    t = (material_text or "").lower()
+    best = None
+    for r in rates:
+        for kw in r.material_keywords or []:
+            if kw.lower() in t and (best is None or len(kw) > best[0]):
+                best = (len(kw), r.assembly_code)
+    return best[1] if best else None
