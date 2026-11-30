@@ -39,6 +39,12 @@ STARTER_RATES = [
 ]
 STARTER_EQUIPMENT = [("LIFT", "Boom lift - EDIT ME", "WK", "0.00", ["lift", "boom", "aerial"])]
 
+MATERIAL_CATS = {"siding", "trim", "sealant", "wrb", "flashing"}
+SECTION_TITLES = {"siding": "Siding", "trim": "Exterior Trim", "sealant": "Sealants", "wrb": "Weather-Resistive Barrier",
+                  "flashing": "Flashing", "access": "Access Equipment", "cleanup": "Cleanup & Disposal", "supervision": "Supervision",
+                  "other": "General"}
+TAKEOFF_CATEGORIES = ["siding", "trim", "opening", "count", "other"]
+
 DEFAULT_SCOPE_SECTIONS = ["siding", "trim", "sealant", "wrb", "flashing", "access", "cleanup"]
 
 
@@ -88,11 +94,6 @@ def split_obligations(text: str) -> list[dict]:
 
 
 def assembly_for_material(material_text: str, rates: list) -> str | None:
-    """Pick an assembly whose keywords appear in the material description."""
-    t = (material_text or "").lower()
-    best = None
-    for r in rates:
-        for kw in r.material_keywords or []:
-            if kw.lower() in t and (best is None or len(kw) > best[0]):
-                best = (len(kw), r.assembly_code)
-    return best[1] if best else None
+    """Pick an assembly of this trade whose keywords appear in the description."""
+    from . import common
+    return common.assembly_for_material(material_text, rates, CODE)

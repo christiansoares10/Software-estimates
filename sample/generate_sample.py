@@ -427,6 +427,38 @@ def bid_form_pdf(path, fillable=True):
     c.save()
 
 
+def finish_scope_sheet(path):
+    """FICTIONAL finish-carpentry scope sheet in a common GC layout: no item
+    numbers, bold section titles, an Included (Y/N) column and a Cost column."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Scope"
+    ws["A1"] = "LARKSPUR COMMONS BLDG B (FICTIONAL) - FINISH CARPENTRY SCOPE SHEET"
+    ws["A1"].font = Font(bold=True, size=13)
+    for i, h in enumerate(["Scope Item", "Included (Y/N)", "Cost", "Notes"], 1):
+        ws.cell(3, i, h).font = Font(bold=True)
+    dv = DataValidation(type="list", formula1='"Y,N"', allow_blank=True)
+    ws.add_data_validation(dv)
+    rows = [("TRIM", None), ("Furnish and install base and casing", "yn"), ("Install crown at units", "yn"),
+            ("DOORS", None), ("Install owner-furnished prehung doors", "yn"), ("Install door hardware", "yn"),
+            ("CLOSETS", None), ("Closet shelf and rod", "yn"), ("GENERAL", None), ("Daily cleanup", "yn"),
+            ("Lump sum base bid", "amt")]
+    r = 4
+    for text, kind in rows:
+        c = ws.cell(r, 1, text)
+        if kind is None:
+            c.font = Font(bold=True)
+        elif kind == "yn":
+            dv.add(f"B{r}")
+        r += 1
+    ws.column_dimensions["A"].width = 50
+    wb.save(path)
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     itb(OUT / "01_Invitation_to_Bid_and_Instructions.pdf")
@@ -441,6 +473,7 @@ def main():
     bid_form_docx(OUT / "10_Alt_GC_Bid_Form_Word.docx")
     bid_form_pdf(OUT / "11_Alt_GC_Bid_Form_Fillable.pdf", fillable=True)
     bid_form_pdf(OUT / "12_Alt_GC_Bid_Form_Flat.pdf", fillable=False)
+    finish_scope_sheet(OUT / "13_Finish_Carpentry_Scope_Sheet.xlsx")
     print(f"Wrote fictional sample package to {OUT}")
 
 

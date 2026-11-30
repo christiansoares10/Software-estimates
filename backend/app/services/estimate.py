@@ -106,7 +106,7 @@ def sync_from_takeoff(db, user, project, est: Estimate, approve_keys: set[str] |
             new = l is None
             if new:
                 l = EstimateLine(company_id=est.company_id, estimate_id=est.id, line_key=key, cost_type=ct,
-                                 sort=(10 if g["category"] == "siding" else 20) + (0 if ct == "labor" else 1))
+                                 sort=(10 if g["category"] in ("siding", "base", "doors") else 20) + (0 if ct == "labor" else 1))
                 db.add(l)
             before = (calc.dec(l.quantity), calc.dec(l.productivity) if l.productivity is not None else None) if not new else None
             l.scope_category = g["category"]

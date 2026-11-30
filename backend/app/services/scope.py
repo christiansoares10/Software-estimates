@@ -27,7 +27,6 @@ from . import estimate as est_svc
 from .documents import ref_for_unit, upsert_issue
 from .tenancy import audit
 
-MATERIAL_CATS = {"siding", "trim", "sealant", "wrb", "flashing"}
 QUALIFIED_CHOICES = re.compile(r"qualif|see note|exception|partial|with clar", re.I)
 
 
@@ -44,6 +43,13 @@ def import_form(db, project: Project, doc: Document, units: list[dict]):
                          status="current" if not current_exists else "pending_replacement")
         db.add(form)
         db.flush()
+    from .documents import upsert_issue
+    if not [r for r in parsed if r["row_kind"] != "header"]:
+        upsert_issue(db, project.id, project.company_id, f"noscope:{doc.id}", kind="uncertain_extraction", severity="warning",
+                     title=f"{doc.filename}: no scope rows recognized",
+                     detail=("No table with a description column (e.g. 'Description', 'Scope Item') was found, or no numbered clauses. "
+                             "Check the document type, or send the column titles so the reader can be adapted."),
+                     related_type="document", related_id=doc.id)
     for i, r in enumerate(parsed):
         row = db.execute(select(ScopeRow).where(ScopeRow.form_id == form.id, ScopeRow.row_key == r["row_key"])).scalar_one_or_none()
         if row is None:
@@ -124,16 +130,16 @@ def _parse_docx_table_rows(data: bytes, units):
         hdr = [c.text.strip().lower() for c in t.rows[0].cells]
         cols = {}
         for ci, v in enumerate(hdr):
-            if re.search(r"^(item|no\.?|#|ref)", v):
+            if ITEM_RE.search(v) and not DESC_RE.search(v):
                 cols.setdefault("item", ci)
-            elif "description" in v or v == "scope":
+            elif DESC_RE.search(v) and "desc" not in cols:
                 cols["desc"] = ci
-            elif re.search(r"response|yes/no|included|answer", v):
-                cols["resp"] = ci
-            elif re.search(r"amount|price|\$", v):
-                cols["amt"] = ci
-            elif re.search(r"note|comment|qualif|clarif", v):
+            elif NOTES_RE.search(v):
                 cols["notes"] = ci
+            elif RESP_RE.search(v):
+                cols.setdefault("resp", ci)
+            elif AMT_RE.search(v):
+                cols.setdefault("amt", ci)
         if "desc" not in cols or not ({"resp", "amt"} & set(cols)):
             continue
         header_choices = [x.strip().title() for x in re.split(r"/", re.sub(r".*\(|\).*", "", hdr[cols["resp"]]))] \
@@ -216,6 +222,14 @@ def _parse_docx_rows(units):
     return out
 
 
+# Column headers seen on real GC scope sheets / bid forms
+ITEM_RE = re.compile(r"^(item|no\.?|#|ref|line|seq)\b|^(item|line)\s*(no|#)", re.I)
+DESC_RE = re.compile(r"description|^scope( item| of work| description)?$|work item|scope item|^item description|^task$|^inclusions?$", re.I)
+RESP_RE = re.compile(r"response|yes\s*/\s*no|^y\s*/\s*n|included|^incl|excl|answer|^bid\??$|acknowledg|confirm", re.I)
+AMT_RE = re.compile(r"amount|price|\$|cost|total|value|lump sum", re.I)
+NOTES_RE = re.compile(r"note|comment|qualif|clarif|remark|exception", re.I)
+
+
 def _row_kind(text: str) -> str:
     t = text.lower()
     if re.search(r"\bbase bid\b", t) and re.search(r"amount|lump sum|price|total", t):
@@ -240,25 +254,35 @@ def _parse_xlsx_rows(doc, units):
     wb = load_workbook(BytesIO(storage.get(doc.storage_key)))
     unit_by_cell = {(u["locator"]["sheet"], u["locator"]["cell"]): u for u in units}
     out = []
+    seen_keys = set()
     for ws in wb.worksheets:
         header_row, cols = None, {}
         for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
             labels = {c.column: str(c.value).strip().lower() for c in row if isinstance(c.value, str)}
-            if any("description" in v or v == "scope" for v in labels.values()) and \
-               any(re.search(r"response|yes/no|included|amount|price", v) for v in labels.values()):
+            if any(DESC_RE.search(v) for v in labels.values()) and any(RESP_RE.search(v) or AMT_RE.search(v) for v in labels.values()):
                 header_row = row[0].row
                 for col, v in labels.items():
-                    if re.search(r"^(item|no\.?|#|ref)", v):
+                    if ITEM_RE.search(v) and not DESC_RE.search(v):
                         cols.setdefault("item", col)
-                    elif "description" in v or v == "scope":
+                    elif DESC_RE.search(v) and "desc" not in cols:
                         cols["desc"] = col
-                    elif re.search(r"response|yes/no|included", v):
-                        cols["resp"] = col
-                    elif re.search(r"amount|price|\$", v):
-                        cols["amt"] = col
-                    elif re.search(r"note|comment|qualif|clarif", v):
+                    elif NOTES_RE.search(v):
                         cols["notes"] = col
+                    elif RESP_RE.search(v):
+                        cols.setdefault("resp", col)
+                    elif AMT_RE.search(v):
+                        cols.setdefault("amt", col)
                 break
+        if not header_row:  # a plain scope list: description column only
+            for row in ws.iter_rows(min_row=1, max_row=min(ws.max_row, 40)):
+                labels = {c.column: str(c.value).strip().lower() for c in row if isinstance(c.value, str)}
+                d = [c for c, v in labels.items() if DESC_RE.search(v)]
+                if d:
+                    header_row, cols = row[0].row, {"desc": d[0]}
+                    it = [c for c, v in labels.items() if ITEM_RE.search(v) and c != d[0]]
+                    if it:
+                        cols["item"] = it[0]
+                    break
         if not header_row or "desc" not in cols:
             continue
         validations = []
@@ -280,10 +304,21 @@ def _parse_xlsx_rows(doc, units):
             if not isinstance(desc, str) or not desc.strip():
                 continue
             item = ws.cell(r, cols["item"]).value if "item" in cols else None
-            # unnumbered rows are keyed by wording so inserted rows don't shift them
-            key = str(item).strip() if item not in (None, "") else "h:" + re.sub(r"[^a-z0-9]+", "-", desc.strip().lower())[:50]
             text = desc.strip()
-            kind = _row_kind(text) if item not in (None, "") else "header"
+            dcell = ws.cell(r, cols["desc"])
+            others = [ws.cell(r, c).value for c in range(1, ws.max_column + 1) if c != cols["desc"]]
+            looks_header = bool(dcell.font and dcell.font.b and not any(o not in (None, "") for o in others)) or \
+                (text.isupper() and len(text) < 50 and not any(o not in (None, "") for o in others))
+            if "item" in cols:
+                kind = _row_kind(text) if item not in (None, "") else "header"
+            else:  # no numbering column: section titles are bold / all-caps rows with nothing else on them
+                kind = "header" if looks_header else _row_kind(text)
+            # rows without a GC number are keyed by wording so inserted rows don't shift them
+            key = str(item).strip() if item not in (None, "") else ("h:" if kind == "header" else "t:") + re.sub(r"[^a-z0-9]+", "-", text.lower())[:50]
+            base_key, n = key, 2
+            while key in seen_keys:
+                key, n = f"{base_key}~{n}", n + 1
+            seen_keys.add(key)
             unit = unit_by_cell.get((ws.title, f"{get_column_letter(cols['desc'])}{r}"))
             rec = {"row_key": key, "text": text, "unit": unit, "row_kind": kind, "response_type": "none"}
             if kind == "header":
@@ -429,7 +464,7 @@ def obligation_coverage(ob: dict, ctx: Ctx) -> tuple[bool | None, str, list[str]
     if verb == "install":
         lab = [l for l in base if l.cost_type == "labor"]
         return (bool(lab), f"Installation labor priced ({', '.join(l.line_key for l in lab)})" if lab else f"No installation labor priced for {cat}.", [l.line_key for l in lab])
-    if verb in ("furnish", "provide") and cat in MATERIAL_CATS:
+    if verb in ("furnish", "provide") and cat in get_trade(ctx.project.trade_code).MATERIAL_CATS:
         mat = [l for l in base if l.cost_type == "material" and l.furnished_by == "sub" and ctx.project.pricing_mode == "labor_materials"]
         if mat:
             return True, "Material priced and furnished by Pinto.", [l.line_key for l in mat]

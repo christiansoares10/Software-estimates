@@ -13,4 +13,5 @@ MANIFEST = [
     {"filename": "10_Alt_GC_Bid_Form_Word.docx", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a Word table with check boxes"},
     {"filename": "11_Alt_GC_Bid_Form_Fillable.pdf", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a fillable PDF"},
     {"filename": "12_Alt_GC_Bid_Form_Flat.pdf", "stage": "Alt. form formats (use in a separate sample project)", "description": "Same bid form as a flat PDF (response schedule)"},
+    {"filename": "13_Finish_Carpentry_Scope_Sheet.xlsx", "stage": "Finish carpentry (use in a Finish Carpentry project)", "description": "GC finish carpentry scope sheet: no item numbers, Y/N column"},
 ]

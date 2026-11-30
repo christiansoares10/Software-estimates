@@ -146,7 +146,8 @@ def test_user_management_and_isolation():
     assert {x["email"] for x in call(hb, "GET", "/api/users")} == {"owner@harbor.example"}
     call(hb, "PATCH", f"/api/users/{u['id']}", {"active": True}, expect=404)
     s = call(hb, "GET", "/api/settings")
-    assert {r["assembly_code"] for r in s["rates"]} == {"SID-VINYL", "SID-FC", "TRIM-PVC"}
+    codes = {r["assembly_code"] for r in s["rates"]}
+    assert {"SID-VINYL", "SID-FC", "TRIM-PVC", "FC-BASE", "FC-DOOR"} <= codes  # starter rates for every trade
     assert all("starter" in r["notes"] for r in s["rates"])
     assert all(r["rate"] != "10.0000" for r in s["rates"] if r["assembly_code"] == "SID-VINYL")  # not Pinto's rate
     assert call(hb, "GET", "/api/projects") == []

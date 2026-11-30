@@ -103,6 +103,13 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return {"user": ser(user, ("password_hash",)), "company": ser(co)}
 
 
+@app.get("/api/trades")
+def trades(user: User = Depends(current_user)):
+    from .trades import TRADES
+    return [{"code": t.CODE, "name": t.NAME, "takeoff_categories": t.TAKEOFF_CATEGORIES,
+             "scope_categories": list(t.CATEGORIES)} for t in TRADES.values()]
+
+
 @app.get("/api/capabilities")
 def capabilities():
     return config.capabilities()
@@ -116,6 +123,11 @@ def list_projects(user: User = Depends(current_user), db: Session = Depends(get_
 
 @app.post("/api/projects")
 def create_project(body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
+    from .trades import TRADES
+    if body.get("trade_code", "siding_trim") not in TRADES:
+        raise HTTPException(422, "Unknown trade")
+    if not (body.get("name") or "").strip():
+        raise HTTPException(422, "Project name is required")
     p = Project(company_id=user.company_id, name=body["name"], gc_name=body.get("gc_name", ""), location=body.get("location", ""),
                 pricing_mode=body.get("pricing_mode", "labor_only"), trade_code=body.get("trade_code", "siding_trim"))
     db.add(p)
@@ -125,10 +137,22 @@ def create_project(body: dict = Body(...), user: User = Depends(editor), db: Ses
 
 @app.patch("/api/projects/{pid}")
 def update_project(pid: str, body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
+    from . import jobs
+    from .trades import TRADES
     p = project_of(db, pid, user)
     for k in ("name", "gc_name", "location", "pricing_mode"):
         if k in body:
             setattr(p, k, body[k])
+    if "trade_code" in body and body["trade_code"] != p.trade_code:
+        if body["trade_code"] not in TRADES:
+            raise HTTPException(422, "Unknown trade")
+        before = p.trade_code
+        p.trade_code = body["trade_code"]
+        audit(db, p.company_id, "project", p.id, "trade_changed", user_id=user.id, project_id=p.id,
+              before={"trade": before}, after={"trade": p.trade_code})
+        # scope relevance, categories and obligations depend on the trade: re-read the GC scope documents
+        for d in db.execute(select(Document).where(Document.project_id == p.id, Document.doc_type.in_(["bid_form", "scope_of_work", "addendum"]))).scalars():
+            jobs.enqueue(db, d.company_id, "process_document", {"document_id": d.id}, project_id=p.id)
     return ser(p)
 
 
@@ -406,8 +430,10 @@ def get_takeoff(pid: str, user: User = Depends(current_user), db: Session = Depe
     items = db.execute(select(TakeoffItem).where(TakeoffItem.project_id == p.id).order_by(TakeoffItem.created_at)).scalars().all()
     pages = {pg.id: pg for pg in db.execute(select(DocumentPage).where(DocumentPage.id.in_([i.page_id for i in items if i.page_id]))).scalars()}
     groups = tk_svc.rollup(db, p)
-    rates = db.execute(select(ProductionRate).where(ProductionRate.company_id == p.company_id)).scalars().all()
-    return {"items": [ser(i) | {"effective_quantity": str(tk_svc.effective_qty(i)),
+    rates = db.execute(select(ProductionRate).where(ProductionRate.company_id == p.company_id,
+                                                    ProductionRate.trade_code == p.trade_code)).scalars().all()
+    from .trades import get_trade
+    return {"categories": get_trade(p.trade_code).TAKEOFF_CATEGORIES, "items": [ser(i) | {"effective_quantity": str(tk_svc.effective_qty(i)),
                                 "sheet": pages[i.page_id].sheet_number if i.page_id in pages else None} for i in items],
             "rollup": [calc.jsonable(g) for g in groups.values()],
             "assemblies": [{"code": r.assembly_code, "description": r.description, "unit": r.unit} for r in rates]}

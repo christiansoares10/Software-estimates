@@ -45,7 +45,8 @@ def build_content(db, project: Project) -> dict:
         sections.setdefault(l.scope_category or "other", []).append(text)
     exclusions, clarifications = [], []
     if project.pricing_mode == "labor_only":
-        exclusions.append("Furnishing of materials (siding, trim, sealants, fasteners, flashing and accessories). "
+        mats = ", ".join(sorted(get_trade(project.trade_code).SECTION_TITLES.get(c, c).lower() for c in get_trade(project.trade_code).MATERIAL_CATS)[:6])
+        exclusions.append(f"Furnishing of materials ({mats}, fasteners and accessories). "
                           "This proposal is for installation labor only; materials furnished by others.")
     rows = []
     for f in scope_svc.current_forms(db, project.id):
@@ -77,7 +78,8 @@ def build_content(db, project: Project) -> dict:
         "bid_date": project.bid_due_at, "proposal_date": date.today().isoformat(),
         "trade": get_trade(project.trade_code).NAME, "pricing_mode": project.pricing_mode,
         "base_price": parts["base"]["price"], "estimate_version": est.version_no,
-        "scope": [{"key": k, "title": SECTION_TITLES.get(k, k.title()), "items": v} for k, v in sections.items()],
+        "scope": [{"key": k, "title": get_trade(project.trade_code).SECTION_TITLES.get(k, k.replace("_", " ").title()), "items": v}
+                  for k, v in sections.items()],
         "exclusions": exclusions, "clarifications": clarifications, "alternates": alternates,
         "breakouts": disclosures,
         "addenda": [{"number": a["addendum_number"], "date": a["date"], "filename": a["filename"]} for a in acks],

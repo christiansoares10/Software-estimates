@@ -93,13 +93,15 @@ async function renderProjects(app) {
   const caps = await api("GET", "/api/capabilities");
   const name = h("input", { placeholder: "Project name" }), gc = h("input", { placeholder: "General contractor" });
   const mode = h("select", {}, h("option", { value: "labor_only" }, "Labor only"), h("option", { value: "labor_materials" }, "Labor + materials"));
+  const trades = await api("GET", "/api/trades");
+  const trade = h("select", {}, trades.map((t) => h("option", { value: t.code }, t.name)));
   app.append(h("h1", {}, "Projects"),
-    h("div", { class: "panel" }, h("div", { class: "row" }, name, gc, mode,
-      h("button", { onclick: async () => { const p = await act(() => api("POST", "/api/projects", { name: name.value, gc_name: gc.value, pricing_mode: mode.value })); open(p); } }, "New project"),
+    h("div", { class: "panel" }, h("div", { class: "row" }, name, gc, trade, mode,
+      h("button", { onclick: async () => { const p = await act(() => api("POST", "/api/projects", { name: name.value, gc_name: gc.value, pricing_mode: mode.value, trade_code: trade.value })); open(p); } }, "New project"),
       h("button", { class: "secondary", onclick: async () => { const p = await act(() => api("POST", "/api/projects/sample")); open(p); } }, "New FICTIONAL sample project"))),
-    h("div", { class: "panel" }, projects.length ? h("table", {}, h("tr", {}, h("th", {}, "Project"), h("th", {}, "GC"), h("th", {}, "Bid due"), h("th", {}, "Mode"), h("th", {}, "Status")),
+    h("div", { class: "panel" }, projects.length ? h("table", {}, h("tr", {}, h("th", {}, "Project"), h("th", {}, "GC"), h("th", {}, "Trade"), h("th", {}, "Bid due"), h("th", {}, "Mode"), h("th", {}, "Status")),
       projects.map((p) => h("tr", {}, h("td", {}, h("button", { class: "link", onclick: () => open(p) }, p.name), p.is_sample ? " " : "", p.is_sample ? badge("FICTIONAL SAMPLE", "warn") : ""),
-        h("td", {}, p.gc_name), h("td", {}, p.bid_due_at || ""), h("td", {}, p.pricing_mode), h("td", {}, statusBadge(p.status)))))
+        h("td", {}, p.gc_name), h("td", {}, (trades.find((t) => t.code === p.trade_code) || {}).name || p.trade_code), h("td", {}, p.bid_due_at || ""), h("td", {}, p.pricing_mode), h("td", {}, statusBadge(p.status)))))
       : h("p", { class: "muted" }, "No projects yet.")),
     capsPanel(caps));
   function open(p) { S.project = p; S.tab = "overview"; render(); }
@@ -119,7 +121,14 @@ async function renderProject(app) {
   const d = await api("GET", "/api/projects/" + S.project.id);
   S.project = d.project;
   const p = d.project;
-  app.append(h("h1", {}, p.name), h("div", { class: "muted small" }, `GC: ${p.gc_name || "-"} · Bid due: ${p.bid_due_at || "not set"} · ${p.pricing_mode.replace("_", " ")} · trade: ${p.trade_code}`));
+  const trades = await api("GET", "/api/trades");
+  const tradeSel = h("select", { onchange: async () => {
+    if (!confirm("Change this project's trade? The GC scope documents will be re-read for the new trade.")) { tradeSel.value = p.trade_code; return; }
+    await act(() => api("PATCH", `/api/projects/${p.id}`, { trade_code: tradeSel.value }), "Trade changed; re-reading scope documents"); pollJobs(); render();
+  } }, trades.map((t) => h("option", { value: t.code, selected: t.code === p.trade_code }, t.name)));
+  const modeSel = h("select", { onchange: async () => { await act(() => api("PATCH", `/api/projects/${p.id}`, { pricing_mode: modeSel.value }), "Pricing mode changed"); render(); } },
+    h("option", { value: "labor_only", selected: p.pricing_mode === "labor_only" }, "Labor only"), h("option", { value: "labor_materials", selected: p.pricing_mode === "labor_materials" }, "Labor + materials"));
+  app.append(h("h1", {}, p.name), h("div", { class: "muted small row" }, `GC: ${p.gc_name || "-"} · Bid due: ${p.bid_due_at || "not set"} · Trade:`, tradeSel, "Pricing:", modeSel));
   if (p.is_sample) app.append(h("div", { class: "sample-banner" }, h("b", {}, "FICTIONAL SAMPLE PROJECT. "),
     "All documents are invented for demonstration. Upload them through the Documents tab; every result shown comes from processing those uploads, not from seeded results."));
   const tabs = h("div", { class: "tabs" }, TABS.map(([k, label]) => h("button", { class: S.tab === k ? "active" : "", onclick: () => { S.tab = k; $("#drawer").classList.add("hidden"); render(); } }, label)));
@@ -367,7 +376,7 @@ async function finishShape(d, t) {
   const dr = $("#drawer"); dr.classList.remove("hidden"); dr.innerHTML = "";
   const parents = t.items.filter((i) => i.is_current && i.measure_type === "area" && !i.deduct);
   const f = {
-    label: h("input", { placeholder: "Label (e.g. North wall)" }), category: h("select", {}, ["siding", "trim", "opening", "count", "other"].map((c) => h("option", { selected: (mt === "linear" && c === "trim") || (mt === "area" && c === "siding") }, c))),
+    label: h("input", { placeholder: "Label (e.g. North wall)" }), category: h("select", {}, [...new Set([...t.categories, "opening", "other"])].map((c) => h("option", { selected: (mt === "linear" && c === "trim") || (mt === "area" && c === "siding") }, c))),
     assembly: h("select", {}, h("option", { value: "" }, "(assembly)"), t.assemblies.map((a) => h("option", { value: a.code }, `${a.code} - ${a.description} (${a.unit})`))),
     material: h("input", { placeholder: "Material as documented (finish tag, schedule, spec)" }), building: h("input", { placeholder: "Building", value: "B" }),
     elevation: h("input", { placeholder: "Elevation" }), level: h("input", { placeholder: "Level" }),
@@ -431,9 +440,11 @@ async function tabTakeoff(el) {
       t.rollup.map((g) => h("tr", {}, h("td", {}, g.assembly_code), h("td", { class: "small" }, g.material), h("td", {}, `${num(g.gross)} ${g.unit}`), h("td", {}, num(g.deducts)), h("td", {}, h("b", {}, `${num(g.installed)} ${g.unit}`)),
         h("td", {}, (Number(g.waste_pct) * 100).toFixed(1) + "%"), h("td", {}, `${num(g.purchase, 0)} ${g.unit}`), h("td", {}, g.items.length)))),
     h("p", { class: "small muted" }, "Installed quantity drives labor. Purchase quantity (installed + waste, rounded up) drives material and is shown separately.")));
-  const add = { label: h("input", { placeholder: "Label" }), cat: h("select", {}, ["siding", "trim", "count", "other"].map((c) => h("option", {}, c))), mt: h("select", {}, ["area", "linear", "count"].map((c) => h("option", {}, c))),
-    asm: h("select", {}, t.assemblies.map((a) => h("option", { value: a.code }, a.code))), qty: h("input", { placeholder: "Qty", size: 6 }), reason: h("input", { placeholder: "Basis (e.g. scaled from A-501 by hand)" }) };
-  el.append(h("div", { class: "panel" }, h("h3", {}, "Manual quantity (no geometry) - e.g. from a scanned page"), h("div", { class: "row" }, add.label, add.cat, add.mt, add.asm, add.qty, add.reason,
+  const add = { label: h("input", { placeholder: "Label" }), cat: h("select", {}, t.categories.map((c) => h("option", {}, c))), mt: h("select", {}, ["area", "linear", "count"].map((c) => h("option", {}, c))),
+    asm: h("select", { onchange: (ev) => { const a = t.assemblies.find((x) => x.code === ev.target.value); if (a) add.mt.value = { SF: "area", LF: "linear", EA: "count" }[a.unit] || add.mt.value; } },
+      t.assemblies.map((a) => h("option", { value: a.code }, `${a.code} (${a.unit}) - ${a.description}`))), qty: h("input", { placeholder: "Qty", size: 6 }), reason: h("input", { placeholder: "Basis (e.g. scaled from A-501 by hand)" }) };
+  if (t.assemblies.length) add.mt.value = { SF: "area", LF: "linear", EA: "count" }[t.assemblies[0].unit] || "area";
+  el.append(h("div", { class: "panel" }, h("h3", {}, "Manual quantity (no geometry) - e.g. from a scanned page or a door schedule"), h("div", { class: "row" }, add.label, add.cat, add.mt, add.asm, add.qty, add.reason,
     h("button", { onclick: async () => { await act(() => api("POST", `/api/projects/${pid()}/takeoff`, { label: add.label.value, category: add.cat.value, measure_type: add.mt.value, assembly_code: add.asm.value, quantity: add.qty.value, override_reason: add.reason.value }), "Added"); render(); } }, "Add"))));
   el.append(h("div", { class: "panel scroll" }, h("h2", {}, "Takeoff items (audit trail)"),
     h("table", {}, h("tr", {}, ["Label", "Elev.", "Cat.", "Assembly", "Measured", "Override", "×", "Effective", "Sheet", "Source", "State", ""].map((x) => h("th", {}, x))),
@@ -615,11 +626,11 @@ async function renderSettings() {
           h("td", {}, h("b", {}, money(c.burdened_rate))), h("td", {}, money(c.burdened_rate * c.size)), h("td", {}, h("button", { class: "link", onclick: () => crewForm(c) }, "edit")))))),
     h("div", { class: "panel scroll" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Production rates (how fast the work goes)"), h("button", { onclick: () => rateForm(null, s.crews) }, "+ New rate")),
       h("p", { class: "small muted" }, "Each rate says how much work is done in one hour: per PERSON (e.g. 10 SF per person-hour) or per whole CREW (e.g. 200 SF per crew-hour). Units: SF = square feet (areas), LF = linear feet (trim), EA = each (counted items), HR = hours (time-based work)."),
-      h("table", {}, h("tr", {}, ["Code", "Description", "Productivity", "Crew", "Example: 1,000 units", "Waste", "Material $/unit", "Addendum keywords", ""].map((x) => h("th", {}, x))),
-        s.rates.map((r) => {
+      h("table", {}, h("tr", {}, ["Trade", "Code", "Description", "Productivity", "Crew", "Example: 1,000 units", "Waste", "Material $/unit", "Addendum keywords", ""].map((x) => h("th", {}, x))),
+        [...s.rates].sort((a, b) => (a.trade_code + a.assembly_code).localeCompare(b.trade_code + b.assembly_code)).map((r) => {
           const crew = s.crews.find((c) => c.code === r.crew_code);
           const ph = crew ? (r.basis === "crew_hour" ? (1000 / r.rate) * crew.size : 1000 / r.rate) : null;
-          return h("tr", {}, h("td", {}, r.assembly_code), h("td", {}, r.description, r.notes ? h("div", { class: "small muted" }, r.notes) : ""),
+          return h("tr", {}, h("td", { class: "small" }, r.trade_code === "finish_carpentry" ? "Finish carpentry" : r.trade_code === "siding_trim" ? "Siding & trim" : r.trade_code), h("td", {}, r.assembly_code), h("td", {}, r.description, r.notes ? h("div", { class: "small muted" }, r.notes) : ""),
             h("td", {}, h("b", {}, `${num(r.rate)} ${r.unit}`), ` per ${r.basis === "crew_hour" ? "crew-hour" : "person-hour"}`), h("td", {}, r.crew_code),
             h("td", { class: "small" }, ph != null ? `${num(ph, 1)} person-hrs = ${money(ph * crew.burdened_rate)}` : "crew missing"),
             h("td", {}, (r.waste_pct * 100).toFixed(1) + "%"), h("td", {}, money(r.material_unit_cost)), h("td", { class: "small" }, (r.material_keywords || []).join(", ")),
@@ -653,7 +664,8 @@ function crewForm(c) {
 
 function rateForm(r, crews) {
   const opt = (v, label, cur) => h("option", { value: v, selected: v === cur }, label);
-  const f = { code: h("input", { value: r ? r.assembly_code : "", disabled: !!r, placeholder: "e.g. SID-LAP-HARDIE" }), desc: h("input", { value: r ? r.description : "", placeholder: "e.g. fiber cement lap siding" }),
+  const f = { trade: h("select", { disabled: !!r }, h("option", { value: "siding_trim", selected: r?.trade_code === "siding_trim" }, "Siding & exterior trim"), h("option", { value: "finish_carpentry", selected: r?.trade_code === "finish_carpentry" }, "Finish carpentry")),
+    code: h("input", { value: r ? r.assembly_code : "", disabled: !!r, placeholder: "e.g. SID-LAP-HARDIE or FC-BASE-MDF" }), desc: h("input", { value: r ? r.description : "", placeholder: "e.g. fiber cement lap siding" }),
     unit: h("select", {}, opt("SF", "SF - square feet (wall areas)", r?.unit), opt("LF", "LF - linear feet (trim, corners)", r?.unit), opt("EA", "EA - each (counted items)", r?.unit), opt("HR", "HR - hours (time-based work)", r?.unit)),
     rate: h("input", { value: r ? Number(r.rate) : "", placeholder: "e.g. 10" }),
     basis: h("select", {}, opt("person_hour", "per PERSON per hour", r?.basis || "person_hour"), opt("crew_hour", "per CREW per hour (whole team)", r?.basis)),
@@ -669,14 +681,14 @@ function rateForm(r, crews) {
     out.textContent = `1,000 ${f.unit.value} → ${num(ph, 1)} person-hours → ${money(ph * c.burdened_rate)} labor` + (f.basis.value === "crew_hour" ? ` (${num(1000 / q, 1)} crew-hours × ${c.size} people)` : "");
   };
   Object.values(f).forEach((e) => { e.addEventListener("input", upd); e.addEventListener("change", upd); }); upd();
-  formDrawer(r ? `Edit rate ${r.assembly_code}` : "New production rate", [["Code", f.code], ["Description", f.desc, "Shown on estimate lines and the proposal scope"],
+  formDrawer(r ? `Edit rate ${r.assembly_code}` : "New production rate", [["Trade", f.trade], ["Code", f.code], ["Description", f.desc, "Shown on estimate lines and the proposal scope"],
     ["Unit", f.unit], ["Productivity", f.rate, "How many units are installed in one hour"], ["Basis", f.basis, "Per person-hour or per crew-hour"], ["Crew", f.crew],
     ["Check", out], ["Waste %", f.waste, "10 = 10% extra material to buy"], ["Material $/unit", f.mat, "Only charged in labor + materials projects"],
     ["Addendum keywords", f.kw, "Words that identify this material in specs, comma separated"], ["Reason", f.reason]],
     "After changing a rate, open each draft estimate and click 'Sync lines from takeoff'. Changed lines go back to 'proposed' and must be approved again. Approved and submitted estimates are never changed.",
     () => { const body = { description: f.desc.value, unit: f.unit.value, rate: f.unit.value === "HR" ? 1 : f.rate.value, basis: f.basis.value, crew_code: f.crew.value,
       waste_pct: Number(f.waste.value) / 100, material_unit_cost: f.mat.value, material_keywords: f.kw.value, reason: f.reason.value };
-      return r ? api("PATCH", `/api/settings/rates/${r.id}`, body) : api("POST", "/api/settings/rates", { ...body, assembly_code: f.code.value }); });
+      return r ? api("PATCH", `/api/settings/rates/${r.id}`, body) : api("POST", "/api/settings/rates", { ...body, assembly_code: f.code.value, trade_code: f.trade.value }); });
 }
 
 async function usersPanel() {

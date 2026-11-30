@@ -125,7 +125,7 @@ def _check_attachments(db, project, ins: AddendumInstruction):
         key = f"missing_att:{ins.id}:{att['type']}:{att['ref']}"
         iss = db.execute(select(Issue).where(Issue.project_id == project.id, Issue.dedupe_key == key)).scalar_one_or_none()
         if found is None:
-            cats = trade.categorize(ins.text) or ["siding", "trim"]
+            cats = trade.categorize(ins.text) or trade.DEFAULT_SCOPE_SECTIONS[:2]
             label = {"sheet": f"sheet {att['ref']}", "spec_section": f"Section {att['ref']}", "bid_form": "revised bid form"}[att["type"]]
             upsert_issue(db, project.id, project.company_id, key, kind="missing_attachment", severity="blocking",
                          title=f"Addendum {ins.addendum_number} item {ins.item_identifier} references attached {label}, which was not received",
@@ -497,7 +497,7 @@ def _apply_material(db, user, project, ins, ch, _):
         if l.assembly_code == p["to_assembly"]:
             l.assumptions = dict(l.assumptions or {}) | {"revision": f"Addendum {ins.addendum_number} item {ins.item_identifier} accepted: {ch.decision_reason or ''}".strip()}
     est_svc.recalc(db, est)
-    mark_downstream_stale(db, project, {"siding", "trim"} & set(ch.impact.get("proposal_sections", ["siding"])) or {"siding"},
+    mark_downstream_stale(db, project, set(ch.impact.get("proposal_sections") or []) or set(get_trade(project.trade_code).DEFAULT_SCOPE_SECTIONS[:1]),
                           f"Addendum {ins.addendum_number}: {ch.title}")
 
 

@@ -55,8 +55,25 @@ def seed_company(db, spec) -> Company:
     return co
 
 
+def seed_trade_starters(db, co, trade):
+    """Generic starter values for a trade the company has not configured yet."""
+    if db.execute(select(ProductionRate).where(ProductionRate.company_id == co.id, ProductionRate.trade_code == trade.CODE)).first():
+        return
+    for code, name, size, wage, burden in trade.STARTER_CREWS:
+        if not db.execute(select(Crew).where(Crew.company_id == co.id, Crew.code == code)).scalar_one_or_none():
+            db.add(Crew(company_id=co.id, code=code, name=name, size=size, base_wage=D(wage), burden_pct=D(burden)))
+    for code, desc, unit, rate, basis, crew, waste, mat, kw in trade.STARTER_RATES:
+        if not db.execute(select(ProductionRate).where(ProductionRate.company_id == co.id, ProductionRate.assembly_code == code)).scalar_one_or_none():
+            db.add(ProductionRate(company_id=co.id, trade_code=trade.CODE, assembly_code=code, description=desc, unit=unit, rate=D(rate),
+                                  basis=basis, crew_code=crew, waste_pct=D(waste), material_unit_cost=D(mat), material_keywords=kw,
+                                  notes="Generic starter value - replace with your own"))
+    db.flush()
+
+
 def seed(db):
-    seed_company(db, PINTO)
+    from .trades import finish_carpentry
+    pinto = seed_company(db, PINTO)
+    seed_trade_starters(db, pinto, finish_carpentry)
     seed_company(db, BAYLINE)
     db.commit()
 
