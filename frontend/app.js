@@ -465,9 +465,12 @@ async function tabEstimate(el) {
         h("button", { class: "link", onclick: async () => { if (!confirm("Delete line?")) return; await act(() => api("DELETE", `/api/estimate-lines/${l.id}`)); render(); } }, "delete")]))))));
   const f = { desc: h("input", { placeholder: "Description" }), type: h("select", {}, ["equipment", "labor", "supervision", "material", "other"].map((x) => h("option", {}, x))), part: h("input", { placeholder: "bid part (base / alternate:1)", value: "base" }),
     cat: h("input", { placeholder: "scope category (access, siding…)" }), qty: h("input", { placeholder: "qty", size: 5 }), unit: h("input", { placeholder: "unit", size: 4 }), uc: h("input", { placeholder: "unit $", size: 6 }),
-    prod: h("input", { placeholder: "productivity (labor)", size: 8 }), rate: h("input", { placeholder: "$/PH (labor)", size: 6 }) };
-  el.append(h("div", { class: "panel" }, h("h3", {}, "Add line (equipment, supervision, alternates, allowances)"), h("div", { class: "row" }, Object.values(f),
-    h("button", { onclick: async () => { await act(() => api("POST", `/api/projects/${pid()}/estimate/lines`, { description: f.desc.value, cost_type: f.type.value, bid_part: f.part.value, scope_category: f.cat.value, quantity: f.qty.value || 0, unit: f.unit.value, unit_cost: f.uc.value || null, productivity: f.prod.value || null, productivity_basis: "person_hour", labor_rate: f.rate.value || null }), "Line added"); render(); } }, "Add"))),
+    prod: h("input", { placeholder: "productivity (labor)", size: 8 }), basis: h("select", {}, h("option", { value: "person_hour" }, "per person-hr"), h("option", { value: "crew_hour" }, "per crew-hr")),
+    crew: h("select", {}, h("option", { value: "" }, "(crew for labor)"), (await api("GET", "/api/settings")).crews.map((c) => h("option", { value: c.code }, `${c.code} ${money(c.burdened_rate)}/person-hr`))),
+    rate: h("input", { placeholder: "or $/person-hr", size: 8 }) };
+  el.append(h("div", { class: "panel" }, h("h3", {}, "Add line (labor by quantity or by hours, equipment, supervision, alternates)"), h("div", { class: "row" }, Object.values(f),
+    h("button", { onclick: async () => { await act(() => api("POST", `/api/projects/${pid()}/estimate/lines`, { description: f.desc.value, cost_type: f.type.value, bid_part: f.part.value, scope_category: f.cat.value, quantity: f.qty.value || 0, unit: f.unit.value, unit_cost: f.uc.value || null, productivity: f.prod.value || null, productivity_basis: f.basis.value, crew_code: f.crew.value || null, labor_rate: f.rate.value || null }), "Line added"); render(); } }, "Add")),
+      h("p", { class: "small muted" }, "Labor by quantity: unit SF/LF/EA + productivity + crew. Labor by time: type 'labor', unit HR, quantity = hours (e.g. 16 HR cleanup); no productivity needed.")),
     h("div", { class: "panel" }, h("h3", {}, "Versions"), e.versions.map((v) => h("div", { class: "small" }, `v${v.version_no} `, statusBadge(v.status), ` ${money(v.base_price)} - ${v.reason}`))));
 }
 
@@ -598,14 +601,74 @@ async function renderSettings() {
   const oh = h("input", { value: s.company.overhead_pct, size: 6 }), mg = h("input", { value: s.company.target_margin_pct, size: 6 });
   app.append(h("h1", {}, "Rates & settings - " + s.company.name), h("p", { class: "small muted" }, "Private to your company. Wages, burden, productivity and margin never appear in client-facing exports."),
     h("div", { class: "panel row" }, "Overhead %", oh, "Target margin (profit ÷ price)", mg, h("button", { onclick: async () => { await act(() => api("PATCH", "/api/settings/company", { overhead_pct: oh.value, target_margin_pct: mg.value }), "Saved"); } }, "Save")),
-    h("div", { class: "panel scroll" }, h("h2", {}, "Crews"), h("table", {}, h("tr", {}, ["Crew", "Size", "Base wage", "Burden", "Burdened $/person-hr", "OT factor"].map((x) => h("th", {}, x))),
-      s.crews.map((c) => h("tr", {}, h("td", {}, c.name), h("td", {}, c.size), h("td", {}, money(c.base_wage)), h("td", {}, (c.burden_pct * 100).toFixed(1) + "%"), h("td", {}, money(c.burdened_rate)), h("td", {}, c.overtime_factor))))),
-    h("div", { class: "panel scroll" }, h("h2", {}, "Production rates"), h("table", {}, h("tr", {}, ["Assembly", "Description", "Rate", "Basis", "Crew", "Waste", "Material $", "Keywords", ""].map((x) => h("th", {}, x))),
-      s.rates.map((r) => h("tr", {}, h("td", {}, r.assembly_code), h("td", {}, r.description), h("td", {}, `${num(r.rate)} ${r.unit}`), h("td", {}, r.basis === "crew_hour" ? "per crew-hour" : "per person-hour"), h("td", {}, r.crew_code),
-        h("td", {}, (r.waste_pct * 100).toFixed(1) + "%"), h("td", {}, money(r.material_unit_cost)), h("td", { class: "small" }, (r.material_keywords || []).join(", ")),
-        h("td", {}, h("button", { class: "link", onclick: async () => { const v = ask(`Rate (${r.unit} per ${r.basis.replace("_", "-")}):`, r.rate); if (!v) return; await act(() => api("PATCH", `/api/settings/rates/${r.id}`, { rate: v }), "Saved"); renderSettings(); } }, "edit")))))),
+    h("div", { class: "panel scroll" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Crews (who does the work and what an hour costs)"), h("button", { onclick: () => crewForm(null) }, "+ New crew")),
+      h("table", {}, h("tr", {}, ["Code", "Crew", "People", "Base wage $/hr", "Burden", "Cost per person-hour", "Cost per crew-hour", ""].map((x) => h("th", {}, x))),
+        s.crews.map((c) => h("tr", {}, h("td", {}, c.code), h("td", {}, c.name), h("td", {}, c.size), h("td", {}, money(c.base_wage)), h("td", {}, (c.burden_pct * 100).toFixed(1) + "%"),
+          h("td", {}, h("b", {}, money(c.burdened_rate))), h("td", {}, money(c.burdened_rate * c.size)), h("td", {}, h("button", { class: "link", onclick: () => crewForm(c) }, "edit")))))),
+    h("div", { class: "panel scroll" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Production rates (how fast the work goes)"), h("button", { onclick: () => rateForm(null, s.crews) }, "+ New rate")),
+      h("p", { class: "small muted" }, "Each rate says how much work is done in one hour: per PERSON (e.g. 10 SF per person-hour) or per whole CREW (e.g. 200 SF per crew-hour). Units: SF = square feet (areas), LF = linear feet (trim), EA = each (counted items), HR = hours (time-based work)."),
+      h("table", {}, h("tr", {}, ["Code", "Description", "Productivity", "Crew", "Example: 1,000 units", "Waste", "Material $/unit", "Addendum keywords", ""].map((x) => h("th", {}, x))),
+        s.rates.map((r) => {
+          const crew = s.crews.find((c) => c.code === r.crew_code);
+          const ph = crew ? (r.basis === "crew_hour" ? (1000 / r.rate) * crew.size : 1000 / r.rate) : null;
+          return h("tr", {}, h("td", {}, r.assembly_code), h("td", {}, r.description, r.notes ? h("div", { class: "small muted" }, r.notes) : ""),
+            h("td", {}, h("b", {}, `${num(r.rate)} ${r.unit}`), ` per ${r.basis === "crew_hour" ? "crew-hour" : "person-hour"}`), h("td", {}, r.crew_code),
+            h("td", { class: "small" }, ph != null ? `${num(ph, 1)} person-hrs = ${money(ph * crew.burdened_rate)}` : "crew missing"),
+            h("td", {}, (r.waste_pct * 100).toFixed(1) + "%"), h("td", {}, money(r.material_unit_cost)), h("td", { class: "small" }, (r.material_keywords || []).join(", ")),
+            h("td", {}, h("button", { class: "link", onclick: () => rateForm(r, s.crews) }, "edit")));
+        }))),
     h("div", { class: "panel" }, h("h2", {}, "Equipment"), s.equipment.map((e) => h("div", {}, `${e.code} - ${e.description}: ${money(e.rate)}/${e.unit}`))));
   if (S.me.user.role === "admin") app.append(await usersPanel());
+}
+
+function formDrawer(title, fields, help, onSave) {
+  const dr = $("#drawer"); dr.classList.remove("hidden"); dr.innerHTML = "";
+  dr.append(h("div", { class: "row" }, h("h2", { class: "grow" }, title), h("button", { class: "secondary", onclick: () => dr.classList.add("hidden") }, "Close")),
+    help ? h("div", { class: "excerpt small" }, help) : "",
+    h("div", { class: "kv", style: "margin:10px 0" }, fields.flatMap(([label, el, hint]) => [h("b", {}, label), h("div", {}, el, hint ? h("div", { class: "small muted" }, hint) : "")])),
+    h("button", { onclick: async () => { await act(onSave, "Saved"); dr.classList.add("hidden"); renderSettings(); } }, "Save"));
+}
+
+function crewForm(c) {
+  const f = { code: h("input", { value: c ? c.code : "", disabled: !!c, placeholder: "e.g. SID" }), name: h("input", { value: c ? c.name : "", placeholder: "e.g. Siding installer" }),
+    size: h("input", { type: "number", min: 1, value: c ? c.size : 1 }), wage: h("input", { value: c ? c.base_wage : "", placeholder: "e.g. 50.00" }),
+    burden: h("input", { value: c ? (c.burden_pct * 100).toFixed(1) : "", placeholder: "e.g. 25" }) };
+  const out = h("div", { class: "small" });
+  const upd = () => { const r = Number(f.wage.value) * (1 + Number(f.burden.value) / 100); out.textContent = isFinite(r) && r ? `Cost per person-hour: ${money(r)} · per crew-hour (${f.size.value} people): ${money(r * Number(f.size.value))}` : ""; };
+  Object.values(f).forEach((e) => e.addEventListener("input", upd)); upd();
+  formDrawer(c ? `Edit crew ${c.code}` : "New crew", [["Code", f.code], ["Name", f.name], ["People in crew", f.size, "Used when a rate is per crew-hour"],
+    ["Base wage $/hour", f.wage, "Per person, before taxes and benefits"], ["Burden %", f.burden, "Payroll taxes, insurance, benefits. 25 = 25%"], ["Result", out]],
+    "Example: base $50/hr + 25% burden = $62.50 per person-hour.",
+    () => { const body = { name: f.name.value, size: Number(f.size.value), base_wage: f.wage.value, burden_pct: Number(f.burden.value) / 100 };
+      return c ? api("PATCH", `/api/settings/crews/${c.id}`, body) : api("POST", "/api/settings/crews", { ...body, code: f.code.value }); });
+}
+
+function rateForm(r, crews) {
+  const opt = (v, label, cur) => h("option", { value: v, selected: v === cur }, label);
+  const f = { code: h("input", { value: r ? r.assembly_code : "", disabled: !!r, placeholder: "e.g. SID-LAP-HARDIE" }), desc: h("input", { value: r ? r.description : "", placeholder: "e.g. fiber cement lap siding" }),
+    unit: h("select", {}, opt("SF", "SF - square feet (wall areas)", r?.unit), opt("LF", "LF - linear feet (trim, corners)", r?.unit), opt("EA", "EA - each (counted items)", r?.unit), opt("HR", "HR - hours (time-based work)", r?.unit)),
+    rate: h("input", { value: r ? Number(r.rate) : "", placeholder: "e.g. 10" }),
+    basis: h("select", {}, opt("person_hour", "per PERSON per hour", r?.basis || "person_hour"), opt("crew_hour", "per CREW per hour (whole team)", r?.basis)),
+    crew: h("select", {}, crews.map((c) => opt(c.code, `${c.code} - ${c.name} (${c.size} people, ${money(c.burdened_rate)}/person-hr)`, r?.crew_code))),
+    waste: h("input", { value: r ? (r.waste_pct * 100).toFixed(1) : "0", placeholder: "e.g. 10" }), mat: h("input", { value: r ? r.material_unit_cost : "0" }),
+    kw: h("input", { value: r ? (r.material_keywords || []).join(", ") : "", placeholder: "e.g. fiber cement, hardie" }), reason: h("input", { placeholder: "Why is this changing? (kept in the audit log)" }) };
+  const out = h("div", { class: "small" });
+  const upd = () => {
+    const c = crews.find((x) => x.code === f.crew.value); const q = Number(f.rate.value);
+    if (f.unit.value === "HR") { out.textContent = "Hours: the quantity entered IS the time. 8 HR = 8 person-hours."; return; }
+    if (!c || !q) { out.textContent = ""; return; }
+    const ph = f.basis.value === "crew_hour" ? (1000 / q) * c.size : 1000 / q;
+    out.textContent = `1,000 ${f.unit.value} → ${num(ph, 1)} person-hours → ${money(ph * c.burdened_rate)} labor` + (f.basis.value === "crew_hour" ? ` (${num(1000 / q, 1)} crew-hours × ${c.size} people)` : "");
+  };
+  Object.values(f).forEach((e) => { e.addEventListener("input", upd); e.addEventListener("change", upd); }); upd();
+  formDrawer(r ? `Edit rate ${r.assembly_code}` : "New production rate", [["Code", f.code], ["Description", f.desc, "Shown on estimate lines and the proposal scope"],
+    ["Unit", f.unit], ["Productivity", f.rate, "How many units are installed in one hour"], ["Basis", f.basis, "Per person-hour or per crew-hour"], ["Crew", f.crew],
+    ["Check", out], ["Waste %", f.waste, "10 = 10% extra material to buy"], ["Material $/unit", f.mat, "Only charged in labor + materials projects"],
+    ["Addendum keywords", f.kw, "Words that identify this material in specs, comma separated"], ["Reason", f.reason]],
+    "After changing a rate, open each draft estimate and click 'Sync lines from takeoff'. Changed lines go back to 'proposed' and must be approved again. Approved and submitted estimates are never changed.",
+    () => { const body = { description: f.desc.value, unit: f.unit.value, rate: f.unit.value === "HR" ? 1 : f.rate.value, basis: f.basis.value, crew_code: f.crew.value,
+      waste_pct: Number(f.waste.value) / 100, material_unit_cost: f.mat.value, material_keywords: f.kw.value, reason: f.reason.value };
+      return r ? api("PATCH", `/api/settings/rates/${r.id}`, body) : api("POST", "/api/settings/rates", { ...body, assembly_code: f.code.value }); });
 }
 
 async function usersPanel() {

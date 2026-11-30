@@ -755,39 +755,109 @@ def patch_company(body: dict = Body(...), user: User = Depends(editor), db: Sess
     return ser(co)
 
 
+UNITS = ("SF", "LF", "EA", "HR")
+BASES = ("person_hour", "crew_hour")
+
+
+def _rate_fields(db, user, body, r=None):
+    """Validate and apply production-rate fields. Units and basis are explicit:
+    e.g. 10 SF per person-hour, or 200 SF per crew-hour with a 4-person crew."""
+    out = {}
+    if "unit" in body:
+        if body["unit"] not in UNITS:
+            raise HTTPException(422, f"Unit must be one of {UNITS}")
+        out["unit"] = body["unit"]
+    if "basis" in body:
+        if body["basis"] not in BASES:
+            raise HTTPException(422, "Basis must be person_hour (per person) or crew_hour (per crew)")
+        out["basis"] = body["basis"]
+    if "crew_code" in body:
+        if not db.execute(select(Crew).where(Crew.company_id == user.company_id, Crew.code == body["crew_code"])).scalar_one_or_none():
+            raise HTTPException(422, f"Crew '{body['crew_code']}' does not exist. Create the crew first.")
+        out["crew_code"] = body["crew_code"]
+    for k in ("rate", "waste_pct", "material_unit_cost"):
+        if k in body and body[k] not in (None, ""):
+            v = calc.dec(body[k])
+            if k == "rate" and v <= 0:
+                raise HTTPException(422, "Productivity must be greater than zero")
+            if k == "waste_pct" and not (0 <= v < 1):
+                raise HTTPException(422, "Waste is a fraction: 0.10 = 10%")
+            out[k] = v
+    if "description" in body:
+        out["description"] = body["description"]
+    if "material_keywords" in body:
+        kw = body["material_keywords"]
+        out["material_keywords"] = [x.strip().lower() for x in (kw.split(",") if isinstance(kw, str) else kw) if x.strip()]
+    if "notes" in body:
+        out["notes"] = body["notes"]
+    return out
+
+
 @app.patch("/api/settings/rates/{rid}")
 def patch_rate(rid: str, body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
     r = get_owned(db, ProductionRate, rid, user)
-    for k in ("rate", "waste_pct", "material_unit_cost"):
-        if k in body:
-            setattr(r, k, calc.dec(body[k]))
-    for k in ("basis", "description", "crew_code"):
-        if k in body:
-            setattr(r, k, body[k])
-    if "material_keywords" in body:
-        r.material_keywords = body["material_keywords"]
+    before = ser(r)
+    for k, v in _rate_fields(db, user, body, r).items():
+        setattr(r, k, v)
+    audit(db, user.company_id, "production_rate", r.id, "updated", user_id=user.id, before=before, after=ser(r),
+          reason=body.get("reason", ""))
     return ser(r)
 
 
 @app.post("/api/settings/rates")
 def add_rate(body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
-    r = ProductionRate(company_id=user.company_id, trade_code=body.get("trade_code", "siding_trim"), assembly_code=body["assembly_code"],
-                       description=body["description"], unit=body["unit"], rate=calc.dec(body["rate"]), basis=body.get("basis", "person_hour"),
-                       crew_code=body["crew_code"], waste_pct=calc.dec(body.get("waste_pct", 0)),
-                       material_unit_cost=calc.dec(body.get("material_unit_cost", 0)), material_keywords=body.get("material_keywords", []))
+    code = (body.get("assembly_code") or "").strip().upper()
+    if not code or not body.get("description") or not body.get("unit") or not body.get("rate") or not body.get("crew_code"):
+        raise HTTPException(422, "Code, description, unit, productivity and crew are required")
+    if db.execute(select(ProductionRate).where(ProductionRate.company_id == user.company_id, ProductionRate.assembly_code == code)).scalar_one_or_none():
+        raise HTTPException(409, f"Assembly code {code} already exists")
+    f = _rate_fields(db, user, {"basis": "person_hour", **body})
+    r = ProductionRate(company_id=user.company_id, trade_code=body.get("trade_code", "siding_trim"), assembly_code=code,
+                       **({"waste_pct": calc.dec(0), "material_unit_cost": calc.dec(0), "material_keywords": []} | f))
     db.add(r)
     db.flush()
+    audit(db, user.company_id, "production_rate", r.id, "created", user_id=user.id, after=ser(r))
     return ser(r)
+
+
+def _crew_fields(body):
+    out = {}
+    for k in ("base_wage", "burden_pct", "overtime_factor"):
+        if k in body and body[k] not in (None, ""):
+            v = calc.dec(body[k])
+            if v < 0 or (k == "burden_pct" and v >= 3):
+                raise HTTPException(422, f"Invalid {k}: burden is a fraction (0.25 = 25%)")
+            out[k] = v
+    if "size" in body:
+        if int(body["size"]) < 1:
+            raise HTTPException(422, "Crew size must be at least 1")
+        out["size"] = int(body["size"])
+    if "name" in body:
+        out["name"] = body["name"]
+    return out
+
+
+@app.post("/api/settings/crews")
+def add_crew(body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
+    code = (body.get("code") or "").strip().upper()
+    if not code or body.get("base_wage") in (None, "") or body.get("burden_pct") in (None, ""):
+        raise HTTPException(422, "Code, base wage and burden are required")
+    if db.execute(select(Crew).where(Crew.company_id == user.company_id, Crew.code == code)).scalar_one_or_none():
+        raise HTTPException(409, f"Crew code {code} already exists")
+    c = Crew(company_id=user.company_id, code=code, **({"name": code, "size": 1} | _crew_fields(body)))
+    db.add(c)
+    db.flush()
+    audit(db, user.company_id, "crew", c.id, "created", user_id=user.id, after=ser(c))
+    return ser(c)
 
 
 @app.patch("/api/settings/crews/{cid}")
 def patch_crew(cid: str, body: dict = Body(...), user: User = Depends(editor), db: Session = Depends(get_db)):
     c = get_owned(db, Crew, cid, user)
-    for k in ("base_wage", "burden_pct", "overtime_factor"):
-        if k in body:
-            setattr(c, k, calc.dec(body[k]))
-    if "size" in body:
-        c.size = int(body["size"])
+    before = ser(c)
+    for k, v in _crew_fields(body).items():
+        setattr(c, k, v)
+    audit(db, user.company_id, "crew", c.id, "updated", user_id=user.id, before=before, after=ser(c))
     return ser(c)
 
 

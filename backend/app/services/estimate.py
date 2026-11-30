@@ -147,6 +147,19 @@ def sync_from_takeoff(db, user, project, est: Estimate, approve_keys: set[str] |
 def add_manual_line(db, user, est: Estimate, data: dict) -> EstimateLine:
     if est.status != "draft":
         raise HTTPException(409, "Only a draft estimate can be changed.")
+    if data.get("cost_type") == "labor" and data.get("crew_code") and not data.get("labor_rate"):
+        crew = db.execute(select(Crew).where(Crew.company_id == est.company_id, Crew.code == data["crew_code"])).scalar_one_or_none()
+        if crew is None:
+            raise HTTPException(422, f"Crew '{data['crew_code']}' does not exist")
+        data = {**data, "labor_rate": calc.burdened_rate(crew.base_wage, crew.burden_pct), "crew_size": crew.size,
+                "assumptions": {**(data.get("assumptions") or {}), "crew": f"{crew.name}: ${crew.base_wage}/hr + {calc.dec(crew.burden_pct) * 100:.1f}% burden"}}
+    if data.get("cost_type") == "labor" and (data.get("unit") or "").upper() == "HR" and not data.get("productivity"):
+        # time-based labor: the quantity IS the person-hours (1 HR per person-hour)
+        data = {**data, "unit": "HR", "productivity": 1, "productivity_basis": "person_hour"}
+    if data.get("cost_type") == "labor" and not data.get("labor_rate"):
+        raise HTTPException(422, "Labor lines need a crew (or an hourly rate)")
+    if data.get("cost_type") == "labor" and not data.get("productivity"):
+        raise HTTPException(422, "Labor lines need a productivity (units per person-hour or per crew-hour), or use unit HR for hours")
     key = data.get("line_key") or f"{data['cost_type']}:{data.get('scope_category', 'other')}:{data['description'][:30].lower().replace(' ', '-')}"
     if db.execute(select(EstimateLine).where(EstimateLine.estimate_id == est.id, EstimateLine.line_key == key)).scalar_one_or_none():
         raise HTTPException(409, f"Line '{key}' already exists; edit it instead of adding it twice.")
