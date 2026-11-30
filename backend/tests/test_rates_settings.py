@@ -49,3 +49,29 @@ def test_crews_rates_and_hour_based_labor():
     lines = {l["line_key"]: l for l in call(hd, "GET", f"/api/projects/{p['id']}/estimate")["lines"]}
     assert D(lines["labor:panel"]["person_hours"]) == D("40.00") and D(lines["labor:panel"]["cost"]) == D("2000.00")
     assert D(lines["labor:cleanup"]["person_hours"]) == D("16.00") and D(lines["labor:cleanup"]["cost"]) == D("1000.00")
+
+
+def test_estimator_can_correct_sheet_numbers():
+    import subprocess, sys
+    from pathlib import Path
+    from app import jobs
+    root = Path(__file__).resolve().parents[2]
+    if not (root / "sample/files/02_Drawings_Bid_Set.pdf").exists():
+        subprocess.run([sys.executable, str(root / "sample/generate_sample.py")], check=True)
+    hd = h()
+    p = call(hd, "POST", "/api/projects", {"name": "Sheet fix (FICTIONAL)"})
+    with open(root / "sample/files/02_Drawings_Bid_Set.pdf", "rb") as f:
+        client.post(f"/api/projects/{p['id']}/documents", files={"file": ("d.pdf", f.read())}, headers=hd)
+    jobs.run_pending()
+    doc = call(hd, "GET", f"/api/projects/{p['id']}/documents")[0]
+    pages = call(hd, "GET", f"/api/documents/{doc['id']}")["pages"]
+    scanned = next(x for x in pages if x["page_index"] == 4)
+    assert scanned["sheet_number"] is None
+    r = client.get(f"/api/pages/{scanned['id']}/image", headers=hd)  # rendered on first view
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+    call(hd, "PATCH", f"/api/pages/{scanned['id']}", {"sheet_number": "A-501", "sheet_title": "TYPICAL DETAILS"})
+    a601 = next(x for x in pages if x["sheet_number"] == "A-601")
+    call(hd, "PATCH", f"/api/pages/{a601['id']}", {"sheet_number": "A-602"})  # renumber a misread sheet
+    sheets = {s["sheet_number"]: s for s in call(hd, "GET", f"/api/projects/{p['id']}/sheets")}
+    assert "A-501" in sheets and sheets["A-501"]["versions"][0]["status"] == "current"
+    assert "A-602" in sheets and "A-601" not in sheets

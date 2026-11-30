@@ -262,3 +262,119 @@ def read_pdf_fields(data: bytes) -> list[dict]:
                         "bbox": [round(x0, 2), round(h - y1, 2), round(x1, 2), round(h - y0, 2)],
                         "value": str(field.get("/V") or "")})
     return out
+
+
+# --------------------------------------------------------------------------- fast, page-at-a-time PDF reading
+def _to_display(x, y, rot, W0, H0):
+    """Unrotated user space (origin bottom-left) -> displayed page space (origin
+    top-left, as rendered and as shown in the viewer)."""
+    if rot == 90:
+        return y, x
+    if rot == 180:
+        return W0 - x, y
+    if rot == 270:
+        return H0 - y, W0 - x
+    return x, H0 - y
+
+
+def display_to_user(x, y, rot, W0, H0):
+    """Inverse of _to_display: used to draw markups onto the original sheet."""
+    if rot == 90:
+        return y, x
+    if rot == 180:
+        return W0 - x, y
+    if rot == 270:
+        return W0 - y, H0 - x
+    return x, H0 - y
+
+
+def pdf_page_count(path) -> int:
+    import pypdfium2 as pdfium
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
+
+
+def iter_pdf_pages(path):
+    """Yield one page at a time using PDFium (C library): words with boxes in
+    displayed coordinates, text, scanned-page detection. Fast enough for
+    multi-hundred-page drawing sets; nothing is rendered here."""
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        for i in range(len(pdf)):
+            try:
+                page = pdf[i]
+                rot = page.get_rotation() % 360
+                l, b, r, t = page.get_cropbox()
+                W0, H0 = r - l, t - b
+                W, H = (H0, W0) if rot in (90, 270) else (W0, H0)
+                tp = page.get_textpage()
+                n = tp.count_chars()
+                text = tp.get_text_range() if n else ""
+                if len(text) != n:
+                    text = "".join(tp.get_text_range(k, 1) for k in range(n))
+                words, cur = [], None
+                for k, ch in enumerate(text):
+                    if ch.isspace():
+                        cur = None
+                        continue
+                    x0, y0, x1, y1 = tp.get_charbox(k, loose=True)
+                    (ax, ay), (bx, by) = _to_display(x0 - l, y0 - b, rot, W0, H0), _to_display(x1 - l, y1 - b, rot, W0, H0)
+                    box = [min(ax, bx), min(ay, by), max(ax, bx), max(ay, by)]
+                    # join characters that touch the current word in reading order (works for
+                    # horizontal text and for text on rotated sheets)
+                    dx = max(0.0, box[0] - cur["x1"], cur["x0"] - box[2]) if cur else 99
+                    dy = max(0.0, box[1] - cur["bottom"], cur["top"] - box[3]) if cur else 99
+                    if cur is not None and dx < 3 and dy < 3:
+                        cur["t"] += ch
+                        cur["x0"], cur["top"] = min(cur["x0"], box[0]), min(cur["top"], box[1])
+                        cur["x1"], cur["bottom"] = max(cur["x1"], box[2]), max(cur["bottom"], box[3])
+                    else:
+                        cur = {"t": ch, "x0": box[0], "top": box[1], "x1": box[2], "bottom": box[3]}
+                        words.append(cur)
+                for w in words:
+                    for k2 in ("x0", "top", "x1", "bottom"):
+                        w[k2] = round(w[k2], 2)
+                n_img = 0
+                if n < 15:
+                    n_img = sum(1 for _ in page.get_objects(filter=(pdfium_c.FPDF_PAGEOBJ_IMAGE,), max_depth=2))
+                yield {"index": i, "width": float(W), "height": float(H), "rotation_native": rot, "words": words,
+                       "text": text.replace("\r\n", "\n").replace("\r", "\n"), "rects": None,
+                       "is_scanned": n < 15 and n_img > 0, "no_text": n < 15, "error": None}
+                tp.close()
+                page.close()
+            except Exception as e:  # noqa: BLE001 - one bad page must not sink the set
+                yield {"index": i, "width": 0.0, "height": 0.0, "rotation_native": 0, "words": [], "text": "", "rects": None,
+                       "is_scanned": False, "no_text": True, "error": str(e)}
+    finally:
+        pdf.close()
+
+
+def render_pdf_page_path(path, index: int, scale: float) -> bytes:
+    import pypdfium2 as pdfium
+
+    pdf = pdfium.PdfDocument(str(path))
+    try:
+        img = pdf[index].render(scale=scale).to_pil()
+        buf = io.BytesIO()
+        img.save(buf, format="PNG", compress_level=3)
+        return buf.getvalue()
+    finally:
+        pdf.close()
+
+
+def pdf_page_rects(path, index: int) -> list:
+    """Closed rectangles on one page (for assisted takeoff), on demand."""
+    import pdfplumber
+
+    with pdfplumber.open(str(path), pages=[index + 1]) as pdf:
+        p = pdf.pages[0]
+        if (p.rotation or 0) % 360:
+            return []
+        return [[round(r["x0"], 2), round(r["top"], 2), round(r["x1"], 2), round(r["bottom"], 2)]
+                for r in p.rects if (r["x1"] - r["x0"]) > 12 and (r["bottom"] - r["top"]) > 12]

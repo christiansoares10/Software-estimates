@@ -279,7 +279,7 @@ def get_page(pid: str, user: User = Depends(current_user), db: Session = Depends
     items = db.execute(select(TakeoffItem).where(TakeoffItem.page_id == pg.id, TakeoffItem.is_current.is_(True))).scalars().all()
     siblings = db.execute(select(DocumentPage.id, DocumentPage.page_index, DocumentPage.sheet_number)
                           .where(DocumentPage.document_id == d.id).order_by(DocumentPage.page_index)).all()
-    return {"page": ser(pg, ("rects",)), "document": ser(d), "sheet_version": ser(sv), "calibrations": [ser(c) for c in cals],
+    return {"page": ser(pg, ("rects", "words")), "document": ser(d), "sheet_version": ser(sv), "calibrations": [ser(c) for c in cals],
             "items": [ser(i) | {"effective_quantity": str(tk_svc.effective_qty(i))} for i in items],
             "siblings": [{"id": s[0], "index": s[1], "sheet_number": s[2]} for s in siblings]}
 
@@ -305,7 +305,12 @@ def patch_page(pid: str, body: dict = Body(...), user: User = Depends(editor), d
 def page_image(pid: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
     pg = get_owned(db, DocumentPage, pid, user)
     if not pg.render_key:
-        raise HTTPException(404, "No image for this page")
+        d = db.get(Document, pg.document_id)
+        if d.file_kind != "pdf":
+            raise HTTPException(404, "No image for this page")
+        from .ingest.readers import render_pdf_page_path
+        png = render_pdf_page_path(storage.path(d.storage_key), pg.page_index, config.RENDER_DPI_SCALE)
+        pg.render_key = storage.put(pg.company_id, "renders", png, ".png")  # rendered once, then cached
     return Response(storage.get(pg.render_key), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -383,6 +388,10 @@ def geometry_candidates(pid: str, user: User = Depends(current_user), db: Sessio
     cals = [c for c in db.execute(select(Calibration).where(Calibration.page_id == pg.id, Calibration.confirmed.is_(True))).scalars()]
     fpp = calc.dec(cals[0].feet_per_point) if cals else None
     out = []
+    if not pg.rects:
+        from .ingest.readers import pdf_page_rects
+        d = db.get(Document, pg.document_id)
+        pg.rects = pdf_page_rects(storage.path(d.storage_key), pg.page_index) if d.file_kind == "pdf" else []
     for x0, y0, x1, y1 in pg.rects or []:
         if (x1 - x0) > pg.width * 0.9:
             continue  # page border / title block frame

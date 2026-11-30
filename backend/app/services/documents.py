@@ -128,24 +128,29 @@ def ref_for_units(db, doc, units: list[dict], natural_key: str, text: str) -> So
 # --------------------------------------------------------------------------- processing
 def process(db: Session, doc: Document, progress=lambda p, m: None):
     project = db.get(Project, doc.project_id)
-    data = storage.get(doc.storage_key)
     notes = [n for n in (doc.processing_notes or []) if n.startswith("Same filename")]
     progress(5, f"Reading {doc.file_kind.upper()}")
+    data = storage.get(doc.storage_key) if doc.file_kind != "pdf" else None
 
     if doc.file_kind == "pdf":
-        pages = readers.read_pdf(data)
-        doc.page_count = len(pages)
-        for p in pages:
-            progress(5 + int(55 * (p["index"] + 1) / max(1, len(pages))), f"Page {p['index'] + 1} of {len(pages)}")
+        path = storage.path(doc.storage_key)
+        total = readers.pdf_page_count(path)
+        doc.page_count = total
+        for p in readers.iter_pdf_pages(path):
+            progress(5 + int(55 * (p["index"] + 1) / max(1, total)), f"Page {p['index'] + 1} of {total}")
             row = db.execute(select(DocumentPage).where(DocumentPage.document_id == doc.id,
                                                         DocumentPage.page_index == p["index"])).scalar_one_or_none()
             if row is None:
                 row = DocumentPage(company_id=doc.company_id, document_id=doc.id, page_index=p["index"])
                 db.add(row)
-            png = readers.render_pdf_page(data, p["index"], config.RENDER_DPI_SCALE)
-            row.render_key = storage.put(doc.company_id, "renders", png, ".png")
+            # Page images are rendered on first view (see /api/pages/{id}/image), not here,
+            # so large drawing sets process quickly. Scanned pages are rendered now for OCR.
+            png = readers.render_pdf_page_path(path, p["index"], config.RENDER_DPI_SCALE) if p["no_text"] and config.ocr_available() else None
+            if png:
+                row.render_key = storage.put(doc.company_id, "renders", png, ".png")
             row.width, row.height = p["width"], p["height"]
-            row.words, row.text, row.rects = p["words"], p["text"], p["rects"]
+            row.words, row.text = p["words"], p["text"]
+            row.rects = []  # computed on demand for assisted takeoff
             row.is_scanned, row.unreadable = p["is_scanned"], False
             row.ocr_status = "not_needed"
             if p["error"]:
@@ -279,6 +284,18 @@ def _index_sheet(db, project, doc, page: DocumentPage):
         db.add(sh)
         db.flush()
     sv = db.execute(select(SheetVersion).where(SheetVersion.page_id == page.id)).scalar_one_or_none()
+    if sv is not None and sv.sheet_id != sh.id:
+        # the page was indexed under another sheet number (e.g. corrected by the estimator): move it
+        old_sheet = sv.sheet_id
+        others = db.execute(select(SheetVersion).where(SheetVersion.sheet_id == sh.id)).scalars().all()
+        sv.sheet_id, sv.status = sh.id, ("current" if not others else "pending_review")
+        db.flush()
+        remaining = db.execute(select(SheetVersion).where(SheetVersion.sheet_id == old_sheet).order_by(SheetVersion.created_at)).scalars().all()
+        if not remaining:
+            db.delete(db.get(Sheet, old_sheet))
+        elif not any(v.status == "current" for v in remaining):
+            remaining[0].status = "current"
+        db.flush()
     if sv is None:
         existing = db.execute(select(SheetVersion).where(SheetVersion.sheet_id == sh.id)).scalars().all()
         # A second version of a sheet never silently becomes current: it waits for

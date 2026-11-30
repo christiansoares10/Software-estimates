@@ -322,6 +322,14 @@ async function tabViewer(el) {
         ["Issue date", pg.issue_date || ""], ["Version status", sv ? statusBadge(sv.status) : "-"], ["Scale (title block)", pg.scale_text || "none"], ["Typical detail", pg.is_typical_detail ? "yes - multiplier required" : "no"]]
         .flatMap(([k, v]) => [h("b", {}, k), h("span", {}, v)])),
       pg.unreadable ? h("div", { class: "excerpt small" }, "No readable text on this page (" + pg.ocr_status + "). Review the image and trace scope manually.") : "",
+      h("button", { class: "secondary", onclick: async () => {
+        const sn = ask("Sheet number (e.g. A-201):", pg.sheet_number || ""); if (sn == null) return;
+        const title = ask("Sheet title (e.g. EXTERIOR ELEVATIONS):", pg.sheet_title || ""); if (title == null) return;
+        const rev = ask("Revision (e.g. 0, 1, A):", pg.revision || ""); if (rev == null) return;
+        const sc = ask("Scale as printed (e.g. 1/8\" = 1'-0\") or NOT TO SCALE:", pg.scale_text || ""); if (sc == null) return;
+        await act(() => api("PATCH", `/api/pages/${pg.id}`, { sheet_number: sn.toUpperCase(), sheet_title: title, revision: rev, scale_text: sc }), "Sheet info saved");
+        render();
+      } }, "Edit sheet info"),
       h("h3", {}, "Calibrations"),
       d.calibrations.length ? d.calibrations.map((c) => h("div", { class: "small" }, `${c.name} · ${c.method} · ${(1 / Number(c.feet_per_point)).toFixed(3)} pt/ft `, c.confirmed ? badge("confirmed", "ok") : [badge("UNCONFIRMED", "warn"), " ", h("button", { class: "link", onclick: async () => { await act(() => api("POST", `/api/calibrations/${c.id}/confirm`), "Confirmed"); render(); } }, "confirm")],
         " ", h("button", { class: "link", onclick: async () => { await act(() => api("DELETE", `/api/calibrations/${c.id}`)); render(); } }, "delete")))

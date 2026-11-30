@@ -90,9 +90,23 @@ def run_pending(limit=100):
     return n
 
 
+def recover_interrupted() -> int:
+    """Jobs left 'running' by a worker that was stopped (window closed, laptop
+    slept, crash) go back to the queue. Handlers are idempotent, so re-running
+    is safe."""
+    with SessionLocal() as s:
+        stuck = s.execute(select(Job).where(Job.status == "running")).scalars().all()
+        for j in stuck:
+            j.status, j.progress, j.message = "queued", 0, "Resumed after the app was closed during processing"
+            j.attempts = max(0, j.attempts - 1)
+        s.commit()
+        return len(stuck)
+
+
 def main():
     logging.basicConfig(level=logging.INFO)
-    log.info("worker started")
+    n = recover_interrupted()
+    log.info("worker started (%d interrupted jobs resumed)", n)
     while True:
         if not run_one():
             time.sleep(1.0)

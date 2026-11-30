@@ -428,7 +428,15 @@ def markup_pdf(original: bytes, pages: dict[int, list[dict]], draft: bool, title
     for idx, shapes in sorted(pages.items()):
         writer.add_page(reader.pages[idx])
         page = writer.pages[-1]
-        w, h = float(page.mediabox.width), float(page.mediabox.height)
+        w, h = float(page.mediabox.right), float(page.mediabox.top)
+        rot = int(page.get("/Rotate", 0) or 0) % 360
+        box = page.cropbox
+        cl, cb, W0, H0 = float(box.left), float(box.bottom), float(box.width), float(box.height)
+        from ..ingest.readers import display_to_user
+
+        def to_user(x, y):
+            ux, uy = display_to_user(x, y, rot, W0, H0)
+            return ux + cl, uy + cb
         ob = io.BytesIO()
         cv = rl_canvas.Canvas(ob, pagesize=(w, h))
         palette = {"siding": (0.1, 0.45, 0.85), "trim": (0.9, 0.45, 0.05), "opening": (0.85, 0.1, 0.1)}
@@ -437,7 +445,7 @@ def markup_pdf(original: bytes, pages: dict[int, list[dict]], draft: bool, title
             cv.setStrokeColorRGB(r, g, b)
             cv.setFillColorRGB(r, g, b, alpha=0.18 if not sh["deduct"] else 0.35)
             cv.setLineWidth(1.6)
-            pts = [(x, h - y) for x, y in sh["points"]]
+            pts = [to_user(x, y) for x, y in sh["points"]]
             if sh["type"] == "area" and len(pts) >= 3:
                 path = cv.beginPath()
                 path.moveTo(*pts[0])
@@ -458,7 +466,12 @@ def markup_pdf(original: bytes, pages: dict[int, list[dict]], draft: bool, title
             cv.drawCentredString(cx, cy, sh["label"][:40])
         cv.setFont("Helvetica-Bold", 9)
         cv.setFillColorRGB(0.8, 0, 0)
-        cv.drawString(20, h - 14, (DRAFT + " | " if draft else "") + f"Takeoff markup - {title}")
+        tx, ty = to_user(20, 14)
+        cv.saveState()
+        cv.translate(tx, ty)
+        cv.rotate(-rot)
+        cv.drawString(0, 0, (DRAFT + " | " if draft else "") + f"Takeoff markup - {title}")
+        cv.restoreState()
         cv.save()
         page.merge_page(PdfReader(io.BytesIO(ob.getvalue())).pages[0])
     out = io.BytesIO()
