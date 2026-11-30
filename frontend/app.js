@@ -68,6 +68,8 @@ async function render() {
   if (!S.token) return renderLogin(app);
   try { S.me = S.me || await api("GET", "/api/me"); } catch (e) { return; }
   $("#company").textContent = S.me.company.name + " · " + S.me.user.name + " (" + S.me.user.role + ")";
+  if (!S.version) { try { S.version = (await api("GET", "/api/version")).version; } catch (e) { S.version = "?"; } }
+  $("#company").title = "App version " + S.version;
   $("#topnav").append(
     h("button", { class: "secondary", onclick: () => { S.project = null; render(); } }, "Projects"), " ",
     h("button", { class: "secondary", onclick: () => renderSettings() }, "Rates & settings"), " ",

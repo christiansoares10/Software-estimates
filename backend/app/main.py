@@ -30,7 +30,8 @@ from .services import scope as scope_svc
 from .services import takeoff as tk_svc
 from .services.tenancy import audit, create_session, get_owned, user_for_token, verify_password
 
-app = FastAPI(title="Pinto Estimating", version="0.1.0")
+APP_VERSION = "2026.11.30-finish-carpentry"
+app = FastAPI(title="Pinto Estimating", version=APP_VERSION)
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 SAMPLE_DIR = Path(__file__).resolve().parents[2] / "sample" / "files"
 
@@ -960,7 +961,19 @@ async def http_exc(request, exc: HTTPException):
 
 @app.get("/")
 def index():
-    return FileResponse(FRONTEND / "index.html")
+    """Serve the page with versioned asset URLs so a browser never keeps an
+    old copy of the app after an update."""
+    from fastapi.responses import HTMLResponse
+    html = (FRONTEND / "index.html").read_text()
+    for name in ("app.js", "styles.css"):
+        v = int((FRONTEND / name).stat().st_mtime)
+        html = html.replace(f"/static/{name}", f"/static/{name}?v={v}")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+
+
+@app.get("/api/version")
+def version():
+    return {"version": APP_VERSION}
 
 
 app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
