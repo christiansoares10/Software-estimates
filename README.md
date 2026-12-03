@@ -25,6 +25,8 @@ The repository started empty, so I chose a single Python stack. All document pro
 
 **macOS (simplest):** install Homebrew, then double-click `scripts/mac_instalar.command` once. After that, double-click `scripts/mac_abrir.command` each time you want to use the app; it opens http://localhost:8000 in the browser.
 
+**Moving to another Mac:** on the old Mac run `bash scripts/mac_backup.command` (creates `pinto-backup-….tar.gz` on the Desktop); install on the new Mac, copy the backup to its Desktop and run `bash scripts/mac_restaurar.command`.
+
 **Linux / advanced:**
 
 ```bash
